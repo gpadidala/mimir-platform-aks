@@ -1,0 +1,53 @@
+{{- if .Values.keda.enabled }}
+---
+# Ingester is stateful. KEDA scales UP only; manual + rollout-operator
+# coordinated downscale (see RUNBOOK §B2). scaleDown policy refuses any decrement.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: mimir-ingester
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: mimir-ingester
+  minReplicaCount: 30
+  maxReplicaCount: 72
+  pollingInterval: 60
+  cooldownPeriod: 600
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 86400
+          policies:
+            - type: Pods
+              value: 0
+              periodSeconds: 60
+        scaleUp:
+          stabilizationWindowSeconds: 180
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 300
+  triggers:
+    # Per-ingester active series — scale up before we hit the head-block limit.
+    - type: prometheus
+      metadata:
+        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
+        customHeaders: "X-Scope-OrgID=__mimir__"
+        query: |
+          max(cortex_ingester_memory_series{cluster="{{ .Values.platform.clusterLabel }}"})
+        threshold: "1200000"   # scale up when any ingester tops 1.2M series (cap 1.5M)
+    # Samples appended /s — indicator of sustained write pressure.
+    - type: prometheus
+      metadata:
+        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
+        customHeaders: "X-Scope-OrgID=__mimir__"
+        query: |
+          sum(rate(cortex_ingester_ingested_samples_total{cluster="{{ .Values.platform.clusterLabel }}"}[5m]))
+        threshold: "500000"
+{{- end }}

@@ -1,0 +1,48 @@
+{{- if .Values.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: mimir-distributor
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mimir-distributor
+  minReplicaCount: 12
+  maxReplicaCount: 60
+  pollingInterval: 30
+  cooldownPeriod: 300
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 60
+          policies:
+            - type: Percent
+              value: 50
+              periodSeconds: 60
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 10
+              periodSeconds: 60
+  triggers:
+    # Samples/s received is the truest load signal for the distributor.
+    # Multi-tenant Mimir requires X-Scope-OrgID; use the internal __mimir__ tenant.
+    - type: prometheus
+      metadata:
+        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
+        customHeaders: "X-Scope-OrgID=__mimir__"
+        query: |
+          sum(rate(cortex_distributor_received_samples_total{cluster="{{ .Values.platform.clusterLabel }}"}[2m]))
+        threshold: "40000"    # 40k samples/s per replica steady-state
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: "65"
+{{- end }}

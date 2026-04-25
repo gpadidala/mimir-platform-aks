@@ -1,0 +1,45 @@
+{{- /*
+Runtime per-tenant overrides. Hot-reloaded by Mimir — changing values here does
+NOT require pod restart. Mount this ConfigMap into the mimir chart via
+mimir.structuredConfig.runtime_config.file (already wired in values.yaml).
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mimir-runtime-overrides
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+data:
+  runtime-config.yaml: |
+    # ----------------------------------------------------------------------
+    # Per-tenant overrides. Keys match Mimir limits_config fields.
+    # Reference: https://grafana.com/docs/mimir/latest/configure/about-versioning/#runtime-configuration
+    # ----------------------------------------------------------------------
+    overrides:
+      # Example: a large, well-behaved tenant with higher ceilings.
+      tenant-a:
+        ingestion_rate: 200000
+        ingestion_burst_size: 400000
+        max_global_series_per_user: 5000000
+        max_global_series_per_metric: 500000
+        max_label_names_per_series: 40
+        max_query_parallelism: 1024
+        max_fetched_series_per_query: 2000000
+        max_fetched_chunk_bytes_per_query: 2147483648
+        compactor_blocks_retention_period: 9408h
+        ruler_max_rules_per_rule_group: 50
+      # Example: a mid-tier tenant.
+      tenant-b:
+        ingestion_rate: 50000
+        ingestion_burst_size: 100000
+        max_global_series_per_user: 1000000
+        max_global_series_per_metric: 100000
+        compactor_blocks_retention_period: 4380h    # 6 months
+      # Example: a tiny tenant with short retention.
+      tenant-demo:
+        ingestion_rate: 2000
+        ingestion_burst_size: 4000
+        max_global_series_per_user: 50000
+        max_global_series_per_metric: 10000
+        compactor_blocks_retention_period: 168h     # 7 days

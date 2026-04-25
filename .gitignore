@@ -1,0 +1,24 @@
+# Helm
+charts/*/charts/
+charts/*/Chart.lock
+*.tgz
+
+# Cluster bootstrap output
+clusters/*/values.override.yaml
+
+# Local
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Test artifacts
+/tmp/
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/

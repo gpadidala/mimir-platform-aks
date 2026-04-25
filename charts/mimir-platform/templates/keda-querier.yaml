@@ -1,0 +1,46 @@
+{{- if .Values.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: mimir-querier
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mimir-querier
+  minReplicaCount: 12
+  maxReplicaCount: 80
+  pollingInterval: 30
+  cooldownPeriod: 180
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 30
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 60
+        scaleDown:
+          stabilizationWindowSeconds: 600
+          policies:
+            - type: Percent
+              value: 10
+              periodSeconds: 120
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
+        customHeaders: "X-Scope-OrgID=__mimir__"
+        query: |
+          sum(cortex_query_scheduler_queue_length{cluster="{{ .Values.platform.clusterLabel }}"})
+        threshold: "10"
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: "70"
+{{- end }}

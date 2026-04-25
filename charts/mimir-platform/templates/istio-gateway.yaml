@@ -1,0 +1,158 @@
+{{- if .Values.istio.enabled }}
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.istio.gateway.name }}
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    istio: {{ .Values.istio.gateway.selector }}
+  servers:
+    - port:
+        number: 443
+        name: https-write
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: {{ .Values.istio.gateway.tls.credentialName }}
+      hosts:
+        - {{ .Values.istio.gateway.writeHost | quote }}
+    - port:
+        number: 443
+        name: https-read
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: {{ .Values.istio.gateway.tls.credentialName }}
+      hosts:
+        - {{ .Values.istio.gateway.readHost | quote }}
+    - port:
+        number: 443
+        name: https-alertmanager
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: {{ .Values.istio.gateway.tls.credentialName }}
+      hosts:
+        - {{ .Values.istio.gateway.alertmanagerHost | quote }}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mimir-write
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  hosts:
+    - {{ .Values.istio.gateway.writeHost | quote }}
+  gateways:
+    - {{ .Values.istio.gateway.name }}
+  http:
+    - match:
+        - uri:
+            prefix: /api/v1/push
+        - uri:
+            prefix: /otlp
+      route:
+        - destination:
+            host: mimir-distributor.{{ include "mimir-platform.namespace" . }}.svc.cluster.local
+            port:
+              number: 8080
+      retries:
+        attempts: 3
+        perTryTimeout: 10s
+        retryOn: connect-failure,refused-stream,5xx
+      timeout: 60s
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mimir-read
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  hosts:
+    - {{ .Values.istio.gateway.readHost | quote }}
+  gateways:
+    - {{ .Values.istio.gateway.name }}
+  http:
+    - route:
+        - destination:
+            host: mimir-query-frontend.{{ include "mimir-platform.namespace" . }}.svc.cluster.local
+            port:
+              number: 8080
+      retries:
+        attempts: 2
+        perTryTimeout: 30s
+        retryOn: connect-failure,refused-stream,5xx
+      timeout: 300s
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mimir-alertmanager
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  hosts:
+    - {{ .Values.istio.gateway.alertmanagerHost | quote }}
+  gateways:
+    - {{ .Values.istio.gateway.name }}
+  http:
+    - route:
+        - destination:
+            host: mimir-alertmanager.{{ include "mimir-platform.namespace" . }}.svc.cluster.local
+            port:
+              number: 8080
+      timeout: 60s
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: mimir-distributor
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  host: mimir-distributor.{{ include "mimir-platform.namespace" . }}.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      tcp:
+        maxConnections: 4096
+      http:
+        http2MaxRequests: 10000
+        maxRequestsPerConnection: 1000
+        maxRetries: 3
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 60s
+      maxEjectionPercent: 25
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: mimir-query-frontend
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  host: mimir-query-frontend.{{ include "mimir-platform.namespace" . }}.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      tcp:
+        maxConnections: 1024
+      http:
+        http2MaxRequests: 2000
+        maxRequestsPerConnection: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 60s
+{{- end }}

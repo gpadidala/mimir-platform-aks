@@ -1,0 +1,124 @@
+groups:
+  - name: mimir-operational
+    rules:
+      - alert: MimirRequestErrors
+        expr: |
+          100 * sum(rate(cortex_request_duration_seconds_count{status_code=~"5.."}[5m])) by (namespace, route)
+            /
+          sum(rate(cortex_request_duration_seconds_count[5m])) by (namespace, route)
+            > 10
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Mimir {{ $labels.route }} has {{ printf \"%.2f\" $value }}% 5xx errors"
+          runbook_url: "https://docs.internal/mimir/runbook#A1-write-path-5xx"
+
+      - alert: MimirRequestPanics
+        expr: |
+          sum(increase(cortex_panic_total[10m])) by (namespace) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Mimir panicked in namespace {{ $labels.namespace }}"
+          runbook_url: "https://docs.internal/mimir/runbook#A1-write-path-5xx"
+
+      - alert: MimirRequestLatency
+        expr: |
+          cluster:mimir_query_duration_seconds:p99_5m > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mimir query p99 latency > 10s"
+          runbook_url: "https://docs.internal/mimir/runbook#A2-query-latency"
+
+      - alert: MimirIngesterFlushStuck
+        expr: |
+          sum(rate(cortex_ingester_shipper_upload_failures_total[10m])) by (pod) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ingester {{ $labels.pod }} cannot ship blocks to object store"
+          runbook_url: "https://docs.internal/mimir/runbook#B1-ingester-unhealthy"
+
+      - alert: MimirWALCorruption
+        expr: |
+          increase(cortex_ingester_tsdb_wal_corruptions_total[1h]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "WAL corruption on {{ $labels.pod }}"
+          runbook_url: "https://docs.internal/mimir/runbook#B1-ingester-unhealthy"
+
+      - alert: MimirCompactorStuck
+        expr: |
+          time() - cortex_compactor_last_successful_run_timestamp_seconds > 3600
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Compactor has not run successfully in >1h"
+          runbook_url: "https://docs.internal/mimir/runbook#C1-compactor-stuck"
+
+      - alert: MimirRulerEvaluationFailures
+        expr: |
+          sum by (namespace, rule_group) (rate(cortex_prometheus_rule_evaluation_failures_total[5m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ruler evaluation failures for {{ $labels.rule_group }}"
+
+      - alert: MimirQueueLengthHigh
+        expr: |
+          sum by (cluster) (cortex_query_scheduler_queue_length) > 500
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Query scheduler queue > 500 (cluster {{ $labels.cluster }})"
+          runbook_url: "https://docs.internal/mimir/runbook#A2-query-latency"
+
+      - alert: MimirDistributorPushFailures
+        expr: |
+          sum(rate(cortex_distributor_ingester_append_failures_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Distributors cannot append to ingester ring"
+          runbook_url: "https://docs.internal/mimir/runbook#A1-write-path-5xx"
+
+      - alert: MimirMemberlistDisagreement
+        expr: |
+          max by (cluster) (max_over_time(memberlist_client_cluster_members_count[5m]))
+            -
+          min by (cluster) (min_over_time(memberlist_client_cluster_members_count[5m]))
+            > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memberlist gossip disagreement in {{ $labels.cluster }}"
+          runbook_url: "https://docs.internal/mimir/runbook#H1-memberlist"
+
+      - alert: MimirStoreGatewayBlockLoadFailed
+        expr: |
+          sum(rate(cortex_bucket_store_block_load_failures_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Store-gateway block loads failing in {{ $labels.cluster }}"
+          runbook_url: "https://docs.internal/mimir/runbook#B3-store-gateway-block-storm"
+
+      - alert: MimirAlertmanagerConfigSyncFailed
+        expr: |
+          cortex_alertmanager_config_last_reload_successful == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alertmanager config failed to reload in {{ $labels.cluster }}"

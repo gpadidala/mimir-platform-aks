@@ -1,0 +1,13 @@
+---
+# Alloy River config for K8s DaemonSet. Content lives at alloy/k8s/config.alloy
+# and is embedded here so `helm template` is self-contained (no external ref).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-k8s-config
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+data:
+  config.alloy: |-
+{{ .Files.Get "alloy/k8s/config.alloy" | indent 4 }}

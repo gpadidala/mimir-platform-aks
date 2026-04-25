@@ -1,0 +1,111 @@
+# ============================================================================
+#  AKS prod eastus2 — PRIMARY overlay.
+#  Used by CI: `helm template -f charts/.../values.yaml -f this`.
+#  Only AKS-specific fields go here. Everything else inherits.
+# ============================================================================
+
+platform:
+  clusterLabel: "aks-prod-eastus2"
+  domain: "eastus2.mimir.internal"
+  cloud: "azure"
+
+mimir:
+  structuredConfig:
+    common:
+      storage:
+        backend: azure
+        azure:
+          account_name: "stmimirprodeastus2"
+          container_name: "mimir-blocks"
+          use_federated_token: true
+    blocks_storage:
+      backend: azure
+      azure:
+        account_name: "stmimirprodeastus2"
+        container_name: "mimir-blocks"
+        use_federated_token: true
+    alertmanager_storage:
+      backend: azure
+      azure:
+        account_name: "stmimirprodeastus2"
+        container_name: "mimir-alertmanager"
+        use_federated_token: true
+    ruler_storage:
+      backend: azure
+      azure:
+        account_name: "stmimirprodeastus2"
+        container_name: "mimir-ruler"
+        use_federated_token: true
+
+  # Storage class per-component (managed-csi-premium2-zrs for write-path WAL).
+  ingester:
+    persistentVolume:
+      enabled: true
+      size: 60Gi
+      storageClass: "managed-csi-premium2-zrs"
+  store_gateway:
+    persistentVolume:
+      enabled: true
+      size: 200Gi
+      storageClass: "managed-csi-premium2-zrs"
+  compactor:
+    persistentVolume:
+      enabled: true
+      size: 300Gi
+      storageClass: "managed-csi-premium2-zrs"
+  alertmanager:
+    persistentVolume:
+      enabled: true
+      size: 20Gi
+      storageClass: "managed-csi-premium2-zrs"
+
+  # ServiceAccount for AAD Workload Identity (federated to UAMI uami-mimir-prod).
+  serviceAccount:
+    create: true
+    name: mimir
+    annotations:
+      azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000002"   # REPLACE via bootstrap-aks.sh
+      azure.workload.identity/tenant-id: "11111111-1111-1111-1111-111111111111"   # REPLACE
+
+  podLabels:
+    azure.workload.identity/use: "true"
+
+  networkPolicy:
+    enabled: true
+    flavor: calico
+
+grafana:
+  grafana.ini:
+    database:
+      host: "pg-grafana-eastus2.postgres.database.azure.com:5432"
+    server:
+      root_url: "https://grafana.eastus2.mimir.internal"
+  ingress:
+    enabled: true
+    ingressClassName: istio
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+    hosts:
+      - grafana.eastus2.mimir.internal
+    tls:
+      - secretName: grafana-tls
+        hosts: [ grafana.eastus2.mimir.internal ]
+
+istio:
+  gateway:
+    writeHost: "mimir-write.eastus2.mimir.internal"
+    readHost:  "mimir-read.eastus2.mimir.internal"
+    alertmanagerHost: "alertmanager.eastus2.mimir.internal"
+    tls:
+      credentialName: mimir-gateway-tls-eastus2
+
+externalSecrets:
+  enabled: true
+  secretStore:
+    name: mimir-keyvault-eastus2
+    kind: ClusterSecretStore
+
+certManager:
+  issuer:
+    kind: ClusterIssuer
+    name: letsencrypt-prod

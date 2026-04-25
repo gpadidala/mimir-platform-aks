@@ -1,0 +1,53 @@
+{
+  "__inputs": [
+    {"name": "DS_MIMIR", "label": "Mimir", "type": "datasource", "pluginId": "prometheus", "pluginName": "Prometheus"}
+  ],
+  "__elements": {},
+  "__requires": [
+    {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.6.0"},
+    {"type": "datasource", "id": "prometheus", "name": "Prometheus", "version": "1.0.0"}
+  ],
+  "annotations": {"list": []},
+  "editable": true,
+  "schemaVersion": 41,
+  "tags": ["mimir", "slo"],
+  "templating": {
+    "list": [
+      {"name": "cluster", "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_build_info, cluster)", "refresh": 2}
+    ]
+  },
+  "time": {"from": "now-30d", "to": "now"},
+  "title": "Mimir — SLO & Error Budget",
+  "uid": "mimir-slo",
+  "version": 1,
+  "panels": [
+    {"id": 1, "type": "stat", "title": "Write availability (30d)",
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "avg_over_time(slo:mimir_write_availability:ratio_rate5m[30d])"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": 0}, {"color": "yellow", "value": 0.995}, {"color": "green", "value": 0.999}]}}}},
+    {"id": 2, "type": "stat", "title": "Query latency SLO (<2s, 30d)",
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "avg_over_time(slo:mimir_query_latency:ratio_rate5m[30d])"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit"}}},
+    {"id": 3, "type": "stat", "title": "Error budget remaining (30d)",
+      "gridPos": {"h": 6, "w": 6, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "1 - ((1 - avg_over_time(slo:mimir_write_availability:ratio_rate5m[30d])) / (1 - 0.999))"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit"}}},
+    {"id": 4, "type": "gauge", "title": "Burn rate (1h)",
+      "gridPos": {"h": 6, "w": 6, "x": 18, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "slo:mimir_write_error_budget_burn:rate1h"}],
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": 0}, {"color": "yellow", "value": 1}, {"color": "red", "value": 14.4}]}}}},
+    {"id": 5, "type": "timeseries", "title": "Availability over time",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 6},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "slo:mimir_write_availability:ratio_rate5m"}]},
+    {"id": 6, "type": "timeseries", "title": "Error budget consumption rate",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "slo:mimir_write_error_budget_burn:rate1h"}]}
+  ]
+}

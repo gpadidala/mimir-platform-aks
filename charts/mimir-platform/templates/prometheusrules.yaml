@@ -1,0 +1,33 @@
+{{- if .Values.observability.rules.enabled }}
+{{- $root := . }}
+{{- range $file := .Values.observability.rules.prometheusRules }}
+---
+# Rendered from alerts/{{ $file }} as a PrometheusRule for Mimir/kube-prometheus-stack.
+# Also loaded by the Mimir ruler via bundled ConfigMap below.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "mimir-%s" ($file | replace ".yaml" "") }}
+  namespace: {{ include "mimir-platform.namespace" $root }}
+  labels:
+    {{- include "mimir-platform.labels" $root | nindent 4 }}
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+{{ $root.Files.Get (printf "alerts/%s" $file) | indent 2 }}
+{{- end }}
+---
+# Bundle all rule files into the Mimir ruler ConfigMap under /data/rules/.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mimir-ruler-rules
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+data:
+{{- range $file := .Values.observability.rules.prometheusRules }}
+  {{ $file }}: |-
+{{ $.Files.Get (printf "alerts/%s" $file) | indent 4 }}
+{{- end }}
+{{- end }}

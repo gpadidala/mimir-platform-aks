@@ -1,0 +1,182 @@
+// Canonical source. Mirror embedded at charts/mimir-platform/alloy/k8s/config.alloy
+// for Helm Files.Get packaging. Keep the two in sync — CI enforces via hash check.
+//
+// ============================================================================
+//  Grafana Alloy — K8s DaemonSet config
+//  Role: scrape pod metrics (cAdvisor-style) + kubelet + kube-state-metrics +
+//        node-exporter + Mimir self-scrape, then remote_write to Mimir gateway.
+//
+//  Cardinality rule: drop labels not in this allowlist before remote_write:
+//     cluster, namespace, pod, container, instance, job, service, node, endpoint,
+//     __name__, method, status_code, route, code, handler
+//  Everything else gets dropped via metric_relabel_configs.
+// ============================================================================
+
+logging {
+  level  = "info"
+  format = "json"
+}
+
+discovery.kubernetes "pods" {
+  role = "pod"
+  selectors {
+    role  = "pod"
+    field = "spec.nodeName=" + sys.env("HOSTNAME")
+  }
+}
+
+discovery.kubernetes "nodes" {
+  role = "node"
+}
+
+discovery.kubernetes "services" {
+  role = "service"
+}
+
+discovery.kubernetes "endpoints" {
+  role = "endpoints"
+}
+
+// -- Kubelet (cAdvisor + probes + resource metrics) --
+discovery.relabel "kubelet" {
+  targets = discovery.kubernetes.nodes.targets
+  rule {
+    action = "replace"
+    target_label = "__address__"
+    replacement = "kubernetes.default.svc:443"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_node_name"]
+    target_label = "__metrics_path__"
+    replacement = "/api/v1/nodes/${1}/proxy/metrics/cadvisor"
+  }
+  rule {
+    target_label = "cluster"
+    replacement = sys.env("CLUSTER_NAME")
+  }
+}
+
+prometheus.scrape "kubelet_cadvisor" {
+  targets = discovery.relabel.kubelet.output
+  scheme = "https"
+  tls_config {
+    ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+    insecure_skip_verify = false
+    server_name = "kubernetes"
+  }
+  bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+  forward_to = [prometheus.relabel.dropper.receiver]
+  job_name = "kubelet-cadvisor"
+  scrape_interval = "30s"
+}
+
+// -- Pod auto-discovery: scrape pods with prometheus.io/scrape=true --
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+    action = "keep"
+    regex  = "true"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_path"]
+    action = "replace"
+    target_label = "__metrics_path__"
+    regex  = "(.+)"
+  }
+  rule {
+    source_labels = ["__address__", "__meta_kubernetes_pod_annotation_prometheus_io_port"]
+    action = "replace"
+    regex  = "([^:]+)(?::\\d+)?;(\\d+)"
+    replacement = "$1:$2"
+    target_label = "__address__"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+    target_label  = "app"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_mimir_grafana_com_tenant"]
+    target_label  = "__tenant_id__"
+    regex         = "(.+)"
+    replacement   = "$1"
+    action        = "replace"
+  }
+  rule {
+    source_labels = ["__tenant_id__"]
+    regex         = ""
+    target_label  = "__tenant_id__"
+    replacement   = "infra"
+    action        = "replace"
+  }
+  rule {
+    target_label = "cluster"
+    replacement  = sys.env("CLUSTER_NAME")
+  }
+}
+
+prometheus.scrape "pods" {
+  targets = discovery.relabel.pods.output
+  forward_to = [prometheus.relabel.dropper.receiver]
+  job_name = "kubernetes-pods"
+  scrape_interval = "30s"
+  scrape_timeout = "25s"
+}
+
+// -- Drop known-noisy high-cardinality metrics before remote_write --
+prometheus.relabel "dropper" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+
+  rule {
+    // Drop metrics we've found to cause cardinality explosions.
+    source_labels = ["__name__"]
+    action = "drop"
+    regex  = "(rest_client_request_duration_seconds_bucket|apiserver_request_duration_seconds_bucket|etcd_.*|scheduler_.*_duration_seconds_bucket)"
+  }
+  rule {
+    // Drop long UUIDs from labels like pod_template_hash.
+    regex  = "pod_template_hash|controller_revision_hash|statefulset_kubernetes_io_pod_name"
+    action = "labeldrop"
+  }
+}
+
+// -- remote_write to Mimir gateway --
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir-gateway.mimir.svc.cluster.local/api/v1/push"
+
+    // Tenant injected as a header — Alloy reads __tenant_id__ from the
+    // sample set and emits X-Scope-OrgID automatically.
+    headers = {
+      "X-Scope-OrgID" = "",
+    }
+
+    queue_config {
+      capacity             = 10000
+      max_shards           = 50
+      min_shards           = 2
+      max_samples_per_send = 2000
+      batch_send_deadline  = "5s"
+      min_backoff          = "30ms"
+      max_backoff          = "5s"
+    }
+    metadata_config {
+      send_interval = "1m"
+      max_samples_per_send = 500
+    }
+  }
+  external_labels = { cluster = sys.env("CLUSTER_NAME") }
+}

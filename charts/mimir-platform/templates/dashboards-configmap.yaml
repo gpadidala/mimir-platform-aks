@@ -1,0 +1,17 @@
+{{- if .Values.observability.dashboards.enabled }}
+{{- $root := . }}
+{{- range $file := .Values.observability.dashboards.files }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "dashboard-%s" ($file | replace ".json" "" | replace "_" "-") }}
+  namespace: {{ include "mimir-platform.namespace" $root }}
+  labels:
+    grafana_dashboard: "1"
+    {{- include "mimir-platform.labels" $root | nindent 4 }}
+data:
+  {{ $file }}: |-
+{{ $root.Files.Get (printf "dashboards/%s" $file) | indent 4 }}
+{{- end }}
+{{- end }}

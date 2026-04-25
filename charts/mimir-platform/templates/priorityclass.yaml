@@ -1,0 +1,9 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: mimir-critical
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+value: 1000000
+globalDefault: false
+description: "Mimir platform components — preempt lower priority workloads on cache/read/write pools."

@@ -1,0 +1,63 @@
+{
+  "__inputs": [
+    {"name": "DS_MIMIR", "label": "Mimir", "type": "datasource", "pluginId": "prometheus", "pluginName": "Prometheus"}
+  ],
+  "__elements": {},
+  "__requires": [
+    {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.6.0"},
+    {"type": "datasource", "id": "prometheus", "name": "Prometheus", "version": "1.0.0"}
+  ],
+  "annotations": {"list": []},
+  "editable": true,
+  "schemaVersion": 41,
+  "tags": ["mimir", "forecast", "capacity"],
+  "templating": {
+    "list": [
+      {"name": "cluster", "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_build_info, cluster)", "refresh": 2},
+      {"name": "user",    "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_ingester_memory_series{cluster=\"$cluster\"}, user)", "refresh": 2, "includeAll": true, "multi": true}
+    ]
+  },
+  "time": {"from": "now-7d", "to": "now+7d"},
+  "title": "Mimir — 7d Forecast & Anomalies",
+  "uid": "mimir-forecasting-7d",
+  "version": 1,
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "Samples/s — actual vs 7d linear forecast",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [
+        {"refId": "A", "legendFormat": "actual {{user}}", "expr": "tenant:mimir_samples_received:rate5m"},
+        {"refId": "B", "legendFormat": "predicted {{user}}", "expr": "predict_linear(tenant:mimir_samples_received:rate5m[7d], 7 * 86400)"}
+      ]},
+    {"id": 2, "type": "timeseries", "title": "Predicted active series (7d) vs 8M cap",
+      "gridPos": {"h": 10, "w": 12, "x": 0, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [
+        {"refId": "A", "legendFormat": "actual {{user}}", "expr": "tenant:mimir_active_series"},
+        {"refId": "B", "legendFormat": "predicted {{user}}", "expr": "predict_linear(tenant:mimir_active_series[7d], 7 * 86400)"}
+      ],
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": 0}, {"color": "red", "value": 8000000}]}}}},
+    {"id": 3, "type": "timeseries", "title": "Predicted 13-month block footprint (TiB)",
+      "gridPos": {"h": 10, "w": 12, "x": 12, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "predict_linear(tenant:mimir_samples_received:rate5m[7d], 7 * 86400) * 86400 * 390 * 1.4 / 1.0995e12"}]},
+    {"id": 4, "type": "timeseries", "title": "Anomaly band (±2σ) vs live ingestion",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 20},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [
+        {"refId": "A", "legendFormat": "avg 7d", "expr": "avg_over_time(tenant:mimir_samples_received:rate5m[7d])"},
+        {"refId": "B", "legendFormat": "+2σ",    "expr": "avg_over_time(tenant:mimir_samples_received:rate5m[7d]) + 2 * stddev_over_time(tenant:mimir_samples_received:rate5m[7d])"},
+        {"refId": "C", "legendFormat": "-2σ",    "expr": "avg_over_time(tenant:mimir_samples_received:rate5m[7d]) - 2 * stddev_over_time(tenant:mimir_samples_received:rate5m[7d])"},
+        {"refId": "D", "legendFormat": "live",   "expr": "tenant:mimir_samples_received:rate5m"}
+      ]},
+    {"id": 5, "type": "timeseries", "title": "Rejection rate 7d forecast with 95% CI",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 30},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [
+        {"refId": "A", "legendFormat": "actual",    "expr": "sum by (user) (tenant:mimir_samples_rejected:rate5m)"},
+        {"refId": "B", "legendFormat": "predicted", "expr": "predict_linear(sum by (user) (tenant:mimir_samples_rejected:rate5m)[7d:], 7 * 86400)"},
+        {"refId": "C", "legendFormat": "+95% CI",   "expr": "predict_linear(sum by (user) (tenant:mimir_samples_rejected:rate5m)[7d:], 7 * 86400) + 1.96 * stddev_over_time(sum by (user) (tenant:mimir_samples_rejected:rate5m)[7d:])"},
+        {"refId": "D", "legendFormat": "-95% CI",   "expr": "predict_linear(sum by (user) (tenant:mimir_samples_rejected:rate5m)[7d:], 7 * 86400) - 1.96 * stddev_over_time(sum by (user) (tenant:mimir_samples_rejected:rate5m)[7d:])"}
+      ]}
+  ]
+}

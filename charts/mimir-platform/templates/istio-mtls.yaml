@@ -1,0 +1,60 @@
+{{- if .Values.istio.enabled }}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  mtls:
+    mode: {{ .Values.istio.peerAuthentication.mode }}
+---
+# RATIONALE: ingesters + store-gateway run without sidecar (flush / block
+# checkpoint vs sidecar-termination race). PeerAuthentication STRICT still
+# applies at the namespace scope for all OTHER pods. NetworkPolicies below
+# lock down the ingester and store-gateway ports so only in-namespace peers
+# can reach the gossip ring and HTTP ports.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mimir-write-allowlist
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: distributor
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- range .Values.istio.authorizationPolicy.writeAllowedSAs }}
+              - {{ . | quote }}
+              {{- end }}
+      to:
+        - operation:
+            methods: [ "POST" ]
+            paths:
+              - "/api/v1/push"
+              - "/otlp/*"
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mimir-read-allowlist
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: query-frontend
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- range .Values.istio.authorizationPolicy.readAllowedSAs }}
+              - {{ . | quote }}
+              {{- end }}
+{{- end }}

@@ -1,0 +1,21 @@
+---
+# Post-render patch: cert-manager Certificate for the Istio ingress gateway.
+# (The Gateway + VirtualService are rendered by the chart; this just mints the
+# TLS cert.)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mimir-gateway-tls-eastus2
+  namespace: istio-system
+spec:
+  secretName: mimir-gateway-tls-eastus2
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-prod
+  commonName: mimir-write.eastus2.mimir.internal
+  dnsNames:
+    - mimir-write.eastus2.mimir.internal
+    - mimir-read.eastus2.mimir.internal
+    - alertmanager.eastus2.mimir.internal
+  duration: 2160h        # 90d
+  renewBefore: 360h      # 15d

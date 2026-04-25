@@ -1,0 +1,96 @@
+# ============================================================================
+#  CI test values for `helm lint` + `helm template | kubeconform`.
+#  Strips anything that needs a real cloud account; keeps structure intact so
+#  every template file renders.
+# ============================================================================
+
+platform:
+  clusterLabel: "ci-test"
+  domain: "ci.test"
+  cloud: "azure"
+
+mimir:
+  structuredConfig:
+    common:
+      storage:
+        backend: azure
+        azure:
+          account_name: "citeststorage"
+          container_name: mimir-blocks
+          use_federated_token: true
+    blocks_storage:
+      azure:
+        account_name: "citeststorage"
+    ruler_storage:
+      azure:
+        account_name: "citeststorage"
+    alertmanager_storage:
+      azure:
+        account_name: "citeststorage"
+
+  # Smaller replicas so the rendered manifests are lighter to scan.
+  distributor:
+    replicas: 1
+  ingester:
+    replicas: 3
+    persistentVolume:
+      size: 1Gi
+      storageClass: "standard"
+  querier:
+    replicas: 1
+  query_frontend:
+    replicas: 1
+  query_scheduler:
+    replicas: 1
+  store_gateway:
+    replicas: 3
+    persistentVolume:
+      size: 1Gi
+      storageClass: "standard"
+  compactor:
+    replicas: 1
+    persistentVolume:
+      size: 1Gi
+      storageClass: "standard"
+  ruler:
+    replicas: 1
+  alertmanager:
+    replicas: 1
+    persistentVolume:
+      size: 1Gi
+      storageClass: "standard"
+  chunks_cache:
+    replicas: 1
+  index_cache:
+    replicas: 1
+  metadata_cache:
+    replicas: 1
+  results_cache:
+    replicas: 1
+
+  serviceAccount:
+    annotations:
+      azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000000"
+      azure.workload.identity/tenant-id: "00000000-0000-0000-0000-000000000000"
+
+grafana:
+  enabled: true
+  grafana.ini:
+    database:
+      host: "pg-ci.postgres.local:5432"
+    server:
+      root_url: "https://grafana.ci.test"
+
+istio:
+  gateway:
+    writeHost: "mimir-write.ci.test"
+    readHost:  "mimir-read.ci.test"
+    alertmanagerHost: "alertmanager.ci.test"
+    tls:
+      credentialName: mimir-gateway-tls-ci
+
+externalSecrets:
+  enabled: true
+  secretStore:
+    name: mimir-keyvault-ci
+    kind: ClusterSecretStore

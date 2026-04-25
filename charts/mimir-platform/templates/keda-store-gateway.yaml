@@ -1,0 +1,53 @@
+{{- if .Values.keda.enabled }}
+---
+# Store-gateway is stateful (local block cache on PV). Scale UP only; downscales
+# trigger block-reshuffling storms on survivors. Manual drain per RUNBOOK §B3.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: mimir-store-gateway
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: mimir-store-gateway
+  minReplicaCount: 9
+  maxReplicaCount: 30
+  pollingInterval: 60
+  cooldownPeriod: 900
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 86400
+          policies:
+            - type: Pods
+              value: 0
+              periodSeconds: 60
+        scaleUp:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 600
+  triggers:
+    # Blocks loaded per instance — scale up before we hit local cache pressure.
+    - type: prometheus
+      metadata:
+        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
+        customHeaders: "X-Scope-OrgID=__mimir__"
+        query: |
+          max(cortex_bucket_store_blocks_loaded{cluster="{{ .Values.platform.clusterLabel }}"})
+        threshold: "2000"
+    # Historical query rate — any store-gateway HTTP request is work.
+    - type: prometheus
+      metadata:
+        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
+        customHeaders: "X-Scope-OrgID=__mimir__"
+        query: |
+          sum(rate(cortex_request_duration_seconds_count{cluster="{{ .Values.platform.clusterLabel }}",job=~".*store-gateway.*"}[5m]))
+        threshold: "100"
+{{- end }}

@@ -1,0 +1,157 @@
+---
+# Default-deny egress/ingress baseline for the mimir namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-default-deny
+  namespace: {{ include "mimir-platform.namespace" . }}
+  labels:
+    {{- include "mimir-platform.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [ "Ingress", "Egress" ]
+---
+# Allow DNS egress to kube-dns and external resolvers (storage endpoints).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-allow-dns
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  podSelector: {}
+  policyTypes: [ "Egress" ]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Allow intra-namespace traffic (memberlist gossip 7946, HTTP 8080, gRPC 9095).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-allow-intra-namespace
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  podSelector: {}
+  policyTypes: [ "Ingress", "Egress" ]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+---
+# Allow egress to Azure Blob / GCS / S3 HTTPS endpoints.
+# RATIONALE: we keep this broad (0.0.0.0/0 tcp/443) because object store
+# endpoints span many IPs; Private Endpoint networks tighten this in prod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-allow-object-store
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - ingester
+          - compactor
+          - querier
+          - ruler
+          - store-gateway
+          - alertmanager
+  policyTypes: [ "Egress" ]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# Ingester ring protection: lock 7946 + 9095 + 8080 to in-namespace peers.
+# Matters because ingester pods skip Istio sidecar (see ARCHITECTURE.md §2).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-ingester-ring
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: ingester
+  policyTypes: [ "Ingress" ]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 7946
+        - protocol: UDP
+          port: 7946
+        - protocol: TCP
+          port: 9095
+        - protocol: TCP
+          port: 8080
+---
+# Store-gateway ring protection: same reasoning as ingester.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-store-gateway-ring
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: store-gateway
+  policyTypes: [ "Ingress" ]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 7946
+        - protocol: UDP
+          port: 7946
+        - protocol: TCP
+          port: 9095
+        - protocol: TCP
+          port: 8080
+---
+# Allow ingress from istio-ingressgateway to the gateway/distributor/qfe pods
+# for the Istio Gateway → VirtualService path to work.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-allow-ingressgateway
+  namespace: {{ include "mimir-platform.namespace" . }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - distributor
+          - query-frontend
+          - gateway
+          - alertmanager
+  policyTypes: [ "Ingress" ]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: istio-system
+      ports:
+        - protocol: TCP
+          port: 8080

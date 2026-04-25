@@ -1,0 +1,57 @@
+{
+  "__inputs": [
+    {"name": "DS_MIMIR", "label": "Mimir", "type": "datasource", "pluginId": "prometheus", "pluginName": "Prometheus"},
+    {"name": "DS_LOKI",  "label": "Loki",  "type": "datasource", "pluginId": "loki",       "pluginName": "Loki"}
+  ],
+  "__elements": {},
+  "__requires": [
+    {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.6.0"},
+    {"type": "datasource", "id": "prometheus", "name": "Prometheus", "version": "1.0.0"},
+    {"type": "datasource", "id": "loki", "name": "Loki", "version": "1.0.0"}
+  ],
+  "annotations": {"list": []},
+  "editable": true,
+  "schemaVersion": 41,
+  "tags": ["mimir", "tenant"],
+  "templating": {
+    "list": [
+      {"name": "cluster", "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_build_info, cluster)", "refresh": 2},
+      {"name": "user",    "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_ingester_memory_series{cluster=\"$cluster\"}, user)", "refresh": 2}
+    ]
+  },
+  "time": {"from": "now-24h", "to": "now"},
+  "title": "Mimir — Tenant Usage",
+  "uid": "mimir-tenant-usage",
+  "version": 1,
+  "panels": [
+    {"id": 1, "type": "stat", "title": "Active Series",
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "sum(cortex_ingester_memory_series{cluster=\"$cluster\",user=\"$user\"})"}]},
+    {"id": 2, "type": "stat", "title": "Samples/s",
+      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "tenant:mimir_samples_received:rate5m{user=\"$user\"}"}]},
+    {"id": 3, "type": "stat", "title": "Discard Rate /s",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "sum(tenant:mimir_samples_rejected:rate5m{user=\"$user\"})"}]},
+    {"id": 4, "type": "stat", "title": "Exemplars /s",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "tenant:mimir_exemplars_received:rate5m{user=\"$user\"}"}]},
+    {"id": 5, "type": "timeseries", "title": "Samples received /s",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "tenant:mimir_samples_received:rate5m{user=\"$user\"}"}]},
+    {"id": 6, "type": "timeseries", "title": "Rejections by reason",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "tenant:mimir_samples_rejected:rate5m{user=\"$user\"}"}]},
+    {"id": 7, "type": "timeseries", "title": "Series created /s",
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 12},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "targets": [{"refId": "A", "expr": "sum(rate(cortex_ingester_memory_series_created_total{cluster=\"$cluster\",user=\"$user\"}[5m]))"}],
+      "description": "Series growth rate. For per-metric breakdowns hit the cardinality API: `curl -H 'X-Scope-OrgID: $user' http://mimir-query-frontend.mimir.svc:8080/api/v1/cardinality/active_series`."}
+  ]
+}

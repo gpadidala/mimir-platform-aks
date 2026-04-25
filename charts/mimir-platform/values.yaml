@@ -1,0 +1,907 @@
+# ============================================================================
+#  Mimir Platform — DEFAULT values (cloud-neutral)
+#  Override per-cluster in clusters/<cluster>/values.yaml.
+#
+#  Capacity model (5M active series, 13mo block retention):
+#     ~500k samples/s write path, RF=3
+#     ~1.4 TB/day post-compaction (zstd)
+#     Floor replicas sized for write/read floor; KEDA scales above.
+# ============================================================================
+
+# ---- Umbrella-chart-owned resources (rendered from templates/) ----
+platform:
+  namespace: mimir
+  clusterLabel: "REPLACE_ME"
+  domain: "example.internal"
+  cloud: "azure"
+
+# ----------------------------------------------------------------------------
+#  MIMIR (grafana/mimir-distributed chart, Microservices mode)
+#  Chart docs: https://grafana.com/docs/helm-charts/mimir-distributed/
+# ----------------------------------------------------------------------------
+mimir:
+  # RATIONALE: Microservices (distributed) mode is required at 1PB blob / 5M
+  # series scale. Monolithic + read/write split tops out around ~1M series.
+  deploymentMode: Distributed
+
+  global:
+    image:
+      registry: docker.io
+    priorityClassName: "mimir-critical"
+
+  imagePullSecrets: []
+
+  # ── Core Mimir config (structuredConfig renders into configmap) ──────────
+  image:
+    repository: grafana/mimir
+    # RATIONALE: pin to 2.15.3 — latest 2.15.x stable as of 2026-04,
+    # bucket-index v2 fully rolled out, experimental query-sharding GA.
+    tag: "2.15.3"
+    pullPolicy: IfNotPresent
+
+  # auth is multi-tenant by default — `X-Scope-OrgID` required at gateway.
+  multitenancy_enabled: true
+
+  # ── Core Mimir config (structuredConfig) ─────────────────────────────────
+  structuredConfig:
+
+    # --- Target (selected per-pod by the chart; left unset here) ---
+    # target: all
+
+    # --- Server ---
+    server:
+      http_listen_port: 8080
+      grpc_listen_port: 9095
+      grpc_server_max_recv_msg_size: 104857600        # 100 MiB
+      grpc_server_max_send_msg_size: 104857600
+      grpc_server_max_concurrent_streams: 1000
+      grpc_server_keepalive_time: 10s
+      grpc_server_keepalive_timeout: 5s
+      grpc_server_ping_without_stream_allowed: true
+      http_server_read_timeout: 600s
+      http_server_write_timeout: 600s
+      http_server_idle_timeout: 600s
+      log_level: info
+      log_format: json
+
+    # --- API (HTTP) timeouts ---
+    api:
+      prometheus_http_prefix: "/prometheus"
+      response_compression_enabled: true
+
+    # --- Common storage (Azure Blob, federated workload identity) ---
+    # Overridden per-component below; common keeps the defaults for all of
+    # blocks/alertmanager/ruler_storage when not otherwise set.
+    common:
+      storage:
+        backend: azure
+        azure:
+          account_name: "REPLACE_ME"
+          container_name: mimir-blocks
+          # RATIONALE: federated token from Azure Workload Identity — no
+          # account keys, no managed identity probe on the node.
+          use_federated_token: true
+          request_timeout: 30s
+          max_retries: 5
+
+    # --- Block storage (TSDB blocks shipped every 2h) ---
+    blocks_storage:
+      backend: azure
+      azure:
+        account_name: "REPLACE_ME"
+        container_name: mimir-blocks
+        use_federated_token: true
+      tsdb:
+        dir: /data/tsdb
+        retention_period: 24h                         # head; blob is canonical
+        ship_interval: 1m
+        ship_concurrency: 10
+        block_ranges_period: [ 2h, 12h, 24h ]
+        head_compaction_interval: 1m
+        head_compaction_concurrency: 5
+        wal_replay_concurrency: 3
+        wal_compression_type: zstd
+        out_of_order_capacity_max: 32
+      bucket_store:
+        sync_dir: /data/tsdb-sync
+        sync_interval: 15m
+        tenant_sync_concurrency: 10
+        block_sync_concurrency: 20
+        meta_sync_concurrency: 20
+        ignore_blocks_within: 10h
+        # RATIONALE: pool-based loading avoids 1-per-block RPC storms.
+        chunk_pool_min_bucket_size_bytes: 16000
+        chunk_pool_max_bucket_size_bytes: 50000000
+        max_chunk_pool_bytes: 8589934592              # 8 GiB per store-gateway
+        index_cache:
+          backend: memcached
+          memcached:
+            addresses: "dnssrvnoa+_memcached._tcp.mimir-index-cache.mimir.svc.cluster.local"
+            max_item_size: 10MiB
+            max_async_concurrency: 50
+        chunks_cache:
+          backend: memcached
+          memcached:
+            addresses: "dnssrvnoa+_memcached._tcp.mimir-chunks-cache.mimir.svc.cluster.local"
+            max_item_size: 10MiB
+            max_async_concurrency: 100
+        metadata_cache:
+          backend: memcached
+          memcached:
+            addresses: "dnssrvnoa+_memcached._tcp.mimir-metadata-cache.mimir.svc.cluster.local"
+            max_item_size: 1MiB
+
+    # --- Ruler storage (prefixed from common/) ---
+    ruler_storage:
+      backend: azure
+      azure:
+        account_name: "REPLACE_ME"
+        container_name: mimir-ruler
+        use_federated_token: true
+      cache:
+        backend: memcached
+        memcached:
+          addresses: "dnssrvnoa+_memcached._tcp.mimir-metadata-cache.mimir.svc.cluster.local"
+
+    # --- Alertmanager storage ---
+    alertmanager_storage:
+      backend: azure
+      azure:
+        account_name: "REPLACE_ME"
+        container_name: mimir-alertmanager
+        use_federated_token: true
+
+    # --- Distributor ---
+    distributor:
+      ring:
+        heartbeat_period: 5s
+        heartbeat_timeout: 1m
+        kvstore:
+          store: memberlist
+      ha_tracker:
+        enable_ha_tracker: true
+        ha_tracker_update_timeout: 15s
+        ha_tracker_update_timeout_jitter_max: 5s
+        ha_tracker_failover_timeout: 30s
+        kvstore:
+          store: memberlist
+      # RATIONALE: shuffle shard limits blast radius of a noisy tenant.
+      ingestion_rate_strategy: global
+      remote_timeout: 20s
+      max_recv_msg_size: 104857600
+      forwarding:
+        enabled: false
+
+    # --- Ingester (write path) ---
+    ingester:
+      ring:
+        replication_factor: 3
+        heartbeat_period: 5s
+        heartbeat_timeout: 1m
+        num_tokens: 512
+        kvstore:
+          store: memberlist
+        # zone-aware for AZ isolation
+        zone_awareness_enabled: true
+        # When a zone is scaled up, new pods stay LEAVING until rollout-operator
+        # flips them ACTIVE — prevents split-brain ingest.
+        unregister_on_shutdown: false
+        final_sleep: 0s
+        tokens_file_path: /data/tokens
+      # shutdown contract used by preStop hook — flush on sigterm.
+      instance_limits:
+        max_ingestion_rate: 0                         # rely on per-tenant
+        max_series: 1500000
+        max_tenants: 500
+        max_inflight_push_requests: 30000
+      active_series_metrics_enabled: true
+      active_series_metrics_idle_timeout: 10m
+
+    # --- Ingester client (distributor → ingester gRPC) ---
+    ingester_client:
+      grpc_client_config:
+        max_send_msg_size: 104857600
+        max_recv_msg_size: 104857600
+
+    # --- Querier ---
+    querier:
+      max_concurrent: 16
+      timeout: 5m
+      # Age-based cutover — queries within this age go to ingesters, older
+      # to store-gateway. 13h covers two block ranges comfortably.
+      query_ingesters_within: 13h
+      query_store_after: 12h
+      # Store-gateway client — consistency-check retries protect against
+      # blocks that aren't yet synced across replicas.
+      store_gateway_client:
+        grpc_client_config:
+          max_send_msg_size: 104857600
+          max_recv_msg_size: 104857600
+
+    # --- Query frontend ---
+    frontend:
+      log_queries_longer_than: 10s
+      max_outstanding_per_tenant: 32768
+      scheduler_address: "mimir-query-scheduler-headless.mimir.svc:9095"
+      # Split and cache subqueries by interval for faster repeat queries.
+      split_queries_by_interval: 15m
+      align_queries_with_step: true
+      cache_results: true
+      query_sharding_enabled: true
+      query_sharding_total_shards: 16
+      results_cache:
+        backend: memcached
+        memcached:
+          addresses: "dnssrvnoa+_memcached._tcp.mimir-results-cache.mimir.svc.cluster.local"
+          max_item_size: 5MiB
+      results_cache_ttl: 24h
+      results_cache_ttl_for_out_of_order_time_window: 10m
+
+    # --- Frontend worker (querier → frontend scheduler plumbing) ---
+    frontend_worker:
+      scheduler_address: "mimir-query-scheduler-headless.mimir.svc:9095"
+      grpc_client_config:
+        max_send_msg_size: 104857600
+        max_recv_msg_size: 104857600
+
+    # --- Query scheduler ---
+    query_scheduler:
+      max_outstanding_requests_per_tenant: 32768
+      grpc_client_config:
+        max_send_msg_size: 104857600
+        max_recv_msg_size: 104857600
+
+    # --- Store-gateway ---
+    store_gateway:
+      sharding_ring:
+        heartbeat_period: 5s
+        heartbeat_timeout: 1m
+        kvstore:
+          store: memberlist
+        zone_awareness_enabled: true
+        replication_factor: 3
+        wait_stability_min_duration: 1m
+        wait_stability_max_duration: 5m
+        tokens_file_path: /data/tokens
+
+    # --- Compactor ---
+    compactor:
+      data_dir: /data/compactor
+      compaction_interval: 30m
+      cleanup_interval: 15m
+      retention_concurrency: 10
+      # RATIONALE: non-zero delete-delay keeps deleted blocks recoverable for 12h.
+      deletion_delay: 12h
+      compaction_concurrency: 1
+      max_compaction_parallelism: 1
+      sharding_ring:
+        kvstore:
+          store: memberlist
+        wait_stability_min_duration: 1m
+        wait_stability_max_duration: 5m
+
+    # --- Ruler ---
+    ruler:
+      alertmanager_url: "dnssrvnoa+http://_http._tcp.mimir-alertmanager-headless.mimir.svc.cluster.local/alertmanager"
+      rule_path: /data/rules
+      ring:
+        heartbeat_period: 5s
+        heartbeat_timeout: 1m
+        kvstore:
+          store: memberlist
+      enable_api: true
+      # Scale rule evaluation across replicas via sharding.
+      enable_sharding: true
+      sharding_strategy: shuffle-sharding
+      resend_delay: 1m
+      poll_interval: 1m
+      evaluation_interval: 1m
+      notification_queue_capacity: 10000
+      notification_timeout: 10s
+      for_outage_tolerance: 1h
+      for_grace_period: 10m
+
+    # --- Alertmanager ---
+    alertmanager:
+      data_dir: /data/alertmanager
+      retention: 120h                                 # 5 days of local state
+      external_url: "https://alertmanager.REPLACE_ME"
+      peer_timeout: 15s
+      enable_api: true
+      fallback_config_file: /etc/mimir/alertmanager-fallback.yaml
+      sharding_ring:
+        kvstore:
+          store: memberlist
+        replication_factor: 3
+        heartbeat_period: 5s
+        heartbeat_timeout: 1m
+
+    # --- Memberlist (gossip ring — sole coordination plane) ---
+    memberlist:
+      join_members:
+        - "mimir-gossip-ring.mimir.svc.cluster.local:7946"
+      abort_if_cluster_join_fails: false
+      advertise_port: 7946
+      bind_port: 7946
+      gossip_interval: 200ms
+      gossip_nodes: 3
+      packet_dial_timeout: 5s
+      packet_write_timeout: 5s
+      rejoin_interval: 30s
+      pull_push_interval: 30s
+      max_join_retries: 10
+      min_join_backoff: 1s
+      max_join_backoff: 1m
+
+    # --- Runtime config (per-tenant overrides, hot-reload) ---
+    runtime_config:
+      file: /etc/mimir/runtime-config/runtime-config.yaml
+      period: 10s
+
+    # --- Activity tracker (debug dump on crash) ---
+    activity_tracker:
+      filepath: /data/activity.log
+      max_entries: 1024
+
+    # --- Usage stats (off — we don't ship telemetry to grafana.com) ---
+    usage_stats:
+      enabled: false
+
+    # --- Tracing (OpenTelemetry via OTLP) ---
+    tracing:
+      enabled: true
+      otel:
+        exporter_type: otlp
+        endpoint: "tempo-distributor.tempo.svc.cluster.local:4317"
+        insecure: true
+        sample_ratio: 0.01
+
+    # --- Global limits (per-tenant overridable via runtime-config) ---
+    limits:
+      # 13 months block retention enforced by compactor.
+      compactor_blocks_retention_period: 9408h
+
+      # Ingestion
+      ingestion_rate: 100000                          # samples/s global default
+      ingestion_burst_size: 200000
+      accept_ha_samples: true
+      ha_cluster_label: __replica__
+      ha_replica_label: cluster
+
+      # Cardinality caps
+      max_global_series_per_user: 2000000
+      max_global_series_per_metric: 200000
+      max_global_exemplars_per_user: 100000
+      max_label_names_per_series: 30
+      max_label_name_length: 1024
+      max_label_value_length: 2048
+      max_metadata_length: 1024
+      creation_grace_period: 10m
+
+      # Samples
+      reject_old_samples: true
+      reject_old_samples_max_age: 24h
+      out_of_order_time_window: 10m
+      native_histograms_ingestion_enabled: true
+
+      # Query path
+      max_query_parallelism: 512
+      max_query_length: 768h
+      max_query_lookback: 9408h
+      max_queriers_per_tenant: 0                      # 0 = no limit
+      max_fetched_series_per_query: 1000000
+      max_fetched_chunk_bytes_per_query: 1073741824   # 1 GiB
+      max_fetched_chunks_per_query: 2000000
+      max_cache_freshness: 1m
+      results_cache_ttl: 24h
+
+      # Request limits (protect distributor)
+      request_rate: 0                                 # 0 = off globally; per-tenant on
+      request_burst_size: 0
+
+      # Ruler
+      ruler_max_rules_per_rule_group: 50
+      ruler_max_rule_groups_per_tenant: 100
+      ruler_tenant_shard_size: 0
+      ruler_evaluation_delay_duration: 1m
+
+      # Alertmanager
+      alertmanager_notification_rate_limit: 10
+      alertmanager_max_config_size_bytes: 1048576     # 1 MiB
+      alertmanager_max_templates_count: 20
+      alertmanager_max_template_size_bytes: 1048576
+      alertmanager_max_dispatcher_aggregation_groups: 500
+      alertmanager_max_alerts_count: 10000
+      alertmanager_max_alerts_size_bytes: 6291456
+
+      # Store-gateway tenant sharding (0 = all tenants on all shards)
+      store_gateway_tenant_shard_size: 0
+
+      # Compactor tenant sharding
+      compactor_tenant_shard_size: 1
+      compactor_split_and_merge_shards: 0
+      compactor_partial_block_deletion_delay: 6h
+
+  # ── Chart-level toggles ──────────────────────────────────────────────────
+  mimirContinuousTest:
+    enabled: true
+    image:
+      tag: "2.15.3"
+
+  # ── Distributor ──
+  distributor:
+    replicas: 12
+    maxUnavailable: 3
+    resources:
+      requests: { cpu: "2", memory: "4Gi" }
+      limits:   { cpu: "4", memory: "8Gi" }
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+    affinity: &spread-zone-host
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: topology.kubernetes.io/zone
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: distributor
+          - weight: 80
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: distributor
+    nodeSelector:
+      workload: mimir-write
+    tolerations:
+      - key: workload
+        operator: Equal
+        value: mimir-write
+        effect: NoSchedule
+
+  # ── Ingester ──
+  ingester:
+    replicas: 30
+    zoneAwareReplication:
+      enabled: true
+      maxUnavailablePct: 25
+    podAnnotations:
+      # RATIONALE: Istio sidecar termination races ingester flush.
+      # Keep mTLS via namespace-level PeerAuthentication + NetworkPolicy.
+      sidecar.istio.io/inject: "false"
+      rollout-group: "ingester"
+    podLabels:
+      rollout-group: "ingester"
+    resources:
+      requests: { cpu: "4",  memory: "28Gi" }
+      limits:   { cpu: "8",  memory: "56Gi" }
+    persistentVolume:
+      enabled: true
+      size: 60Gi
+      storageClass: "REPLACE_ME"
+    terminationGracePeriodSeconds: 1200
+    statefulSet:
+      enabled: true
+    lifecycle:
+      preStop:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              # Flush head-block to bucket BEFORE pod exits; keep ring token.
+              curl -s -XPOST "http://127.0.0.1:8080/ingester/shutdown?flush=true&terminate=false" || true
+              sleep 30
+    affinity:
+      podAntiAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: ingester
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: topology.kubernetes.io/zone
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: ingester
+    nodeSelector:
+      workload: mimir-write
+    tolerations:
+      - key: workload
+        operator: Equal
+        value: mimir-write
+        effect: NoSchedule
+
+  # ── Querier ──
+  querier:
+    replicas: 12
+    maxUnavailable: 3
+    resources:
+      requests: { cpu: "4",  memory: "16Gi" }
+      limits:   { cpu: "8",  memory: "32Gi" }
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+    affinity: *spread-zone-host
+    nodeSelector:
+      workload: mimir-read
+
+  # ── Query Frontend ──
+  query_frontend:
+    replicas: 4
+    resources:
+      requests: { cpu: "2", memory: "4Gi" }
+      limits:   { cpu: "4", memory: "8Gi" }
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+    nodeSelector:
+      workload: mimir-read
+
+  # ── Query Scheduler ──
+  query_scheduler:
+    replicas: 3
+    resources:
+      requests: { cpu: "1", memory: "2Gi" }
+      limits:   { cpu: "2", memory: "4Gi" }
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+    nodeSelector:
+      workload: mimir-read
+
+  # ── Store Gateway ──
+  store_gateway:
+    replicas: 9
+    zoneAwareReplication:
+      enabled: true
+    podAnnotations:
+      # Block-cache checkpoint races the sidecar — same rationale as ingester.
+      sidecar.istio.io/inject: "false"
+      rollout-group: "store-gateway"
+    podLabels:
+      rollout-group: "store-gateway"
+    resources:
+      requests: { cpu: "4", memory: "16Gi" }
+      limits:   { cpu: "8", memory: "32Gi" }
+    persistentVolume:
+      enabled: true
+      size: 200Gi
+      storageClass: "REPLACE_ME"
+    terminationGracePeriodSeconds: 600
+    nodeSelector:
+      workload: mimir-read
+
+  # ── Compactor (singleton per shard) ──
+  compactor:
+    replicas: 1
+    resources:
+      requests: { cpu: "4", memory: "16Gi" }
+      limits:   { cpu: "8", memory: "32Gi" }
+    persistentVolume:
+      enabled: true
+      size: 300Gi
+      storageClass: "REPLACE_ME"
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+    nodeSelector:
+      workload: mimir-read
+
+  # ── Ruler ──
+  ruler:
+    enabled: true
+    replicas: 3
+    resources:
+      requests: { cpu: "2", memory: "4Gi" }
+      limits:   { cpu: "4", memory: "8Gi" }
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+    nodeSelector:
+      workload: mimir-read
+
+  # ── Alertmanager ──
+  alertmanager:
+    enabled: true
+    replicas: 3
+    resources:
+      requests: { cpu: "1", memory: "2Gi" }
+      limits:   { cpu: "2", memory: "4Gi" }
+    persistentVolume:
+      enabled: true
+      size: 20Gi
+      storageClass: "REPLACE_ME"
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+
+  # ── Overrides exporter ──
+  overrides_exporter:
+    enabled: true
+    replicas: 1
+    resources:
+      requests: { cpu: "100m", memory: "128Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+
+  # ── Gateway (nginx) ──
+  gateway:
+    enabled: true
+    replicas: 3
+    image:
+      repository: nginxinc/nginx-unprivileged
+      tag: "1.27-alpine"
+    resources:
+      requests: { cpu: "500m", memory: "1Gi" }
+      limits:   { cpu: "1",    memory: "2Gi" }
+    nginx:
+      verboseLogging: false
+      config:
+        # Reject requests without X-Scope-OrgID. Enforces multi-tenancy at edge.
+        serverSnippet: |
+          if ($http_x_scope_orgid = "") {
+            return 401 "X-Scope-OrgID header required";
+          }
+    podAnnotations:
+      sidecar.istio.io/inject: "true"
+
+  # ── Memcached pools (4 pools: chunks, index, metadata, results) ──
+  chunks_cache:
+    enabled: true
+    replicas: 6
+    allocatedMemory: 8192
+    resources:
+      requests: { cpu: "1", memory: "8Gi" }
+      limits:   { cpu: "2", memory: "12Gi" }
+    nodeSelector:
+      workload: memcached
+  index_cache:
+    enabled: true
+    replicas: 3
+    allocatedMemory: 4096
+    resources:
+      requests: { cpu: "500m", memory: "4Gi" }
+      limits:   { cpu: "1",    memory: "6Gi" }
+    nodeSelector:
+      workload: memcached
+  metadata_cache:
+    enabled: true
+    replicas: 3
+    allocatedMemory: 512
+    resources:
+      requests: { cpu: "200m", memory: "512Mi" }
+      limits:   { cpu: "500m", memory: "1Gi" }
+    nodeSelector:
+      workload: memcached
+  results_cache:
+    enabled: true
+    replicas: 3
+    allocatedMemory: 2048
+    resources:
+      requests: { cpu: "500m", memory: "2Gi" }
+      limits:   { cpu: "1",    memory: "4Gi" }
+    nodeSelector:
+      workload: memcached
+
+  # ── Pod security baseline ──
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    runAsNonRoot: true
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ "ALL" ]
+
+  # ── ServiceAccount: workload identity annotation injected per-cluster ──
+  serviceAccount:
+    create: true
+    name: mimir
+    annotations: {}
+
+  # ── Network policies (chart-native; our overlay adds more) ──
+  networkPolicy:
+    enabled: true
+    flavor: cilium
+
+  # Chart-bundled dashboards/rules disabled — we ship our own.
+  metaMonitoring:
+    dashboards:
+      enabled: false
+    serviceMonitor:
+      enabled: true
+    grafanaAgent:
+      installOperatorAgent: false
+
+# ----------------------------------------------------------------------------
+#  GRAFANA
+# ----------------------------------------------------------------------------
+grafana:
+  enabled: true
+  replicas: 3
+  image:
+    repository: grafana/grafana
+    tag: "11.6.0"
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:
+    enabled: false
+  grafana.ini:
+    database:
+      type: postgres
+      host: "REPLACE_ME"
+      name: grafana
+      user: "${GF_DATABASE_USER}"
+      password: "${GF_DATABASE_PASSWORD}"
+      ssl_mode: require
+    server:
+      root_url: "https://grafana.REPLACE_ME"
+    auth:
+      disable_login_form: false
+    security:
+      allow_embedding: false
+      cookie_secure: true
+      strict_transport_security: true
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+  envFromSecret: grafana-db-creds
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      folder: /tmp/dashboards
+      searchNamespace: ALL
+    datasources:
+      enabled: true
+      label: grafana_datasource
+      labelValue: "1"
+  resources:
+    requests: { cpu: "500m", memory: "1Gi" }
+    limits:   { cpu: "2",    memory: "4Gi" }
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 472
+    fsGroup: 472
+    seccompProfile:
+      type: RuntimeDefault
+  networkPolicy:
+    enabled: true
+  podAnnotations:
+    sidecar.istio.io/inject: "true"
+
+# ----------------------------------------------------------------------------
+#  ALLOY (DaemonSet) — metrics scrape + remote_write to Mimir
+# ----------------------------------------------------------------------------
+alloy:
+  enabled: true
+  alloy:
+    configMap:
+      create: false
+      name: alloy-k8s-config
+      key: config.alloy
+    clustering:
+      enabled: true
+    resources:
+      requests: { cpu: "500m", memory: "1Gi" }
+      limits:   { cpu: "2",    memory: "2Gi" }
+  controller:
+    type: daemonset
+    podAnnotations:
+      sidecar.istio.io/inject: "false"
+    hostNetwork: false
+    hostPID: true
+    tolerations:
+      - operator: Exists
+  image:
+    repository: grafana/alloy
+    tag: "v1.12.1"
+  serviceAccount:
+    create: true
+    name: alloy
+    additionalLabels:
+      app.kubernetes.io/component: metrics-agent
+
+# ----------------------------------------------------------------------------
+#  KEDA
+# ----------------------------------------------------------------------------
+keda:
+  enabled: true
+  image:
+    keda:
+      repository: ghcr.io/kedacore/keda
+      tag: "2.16.1"
+    metricsApiServer:
+      repository: ghcr.io/kedacore/keda-metrics-apiserver
+      tag: "2.16.1"
+  prometheus:
+    metricServer:
+      enabled: true
+    operator:
+      enabled: true
+  resources:
+    operator:
+      requests: { cpu: "100m", memory: "128Mi" }
+      limits:   { cpu: "1",    memory: "1Gi" }
+  serviceAccount:
+    create: true
+
+# KEDA scaler Prometheus source — scalers read Mimir's own query-frontend so
+# autoscaling is self-referential. Overridden in overlay if you want to point
+# at an external Prometheus for bootstrap.
+kedaQuerySource:
+  prometheusAddress: "http://mimir-query-frontend.mimir.svc:8080/prometheus"
+
+# ----------------------------------------------------------------------------
+#  rollout-operator
+# ----------------------------------------------------------------------------
+rolloutOperator:
+  enabled: true
+  image:
+    repository: grafana/rollout-operator
+    tag: "v0.22.0"
+  resources:
+    requests: { cpu: "100m", memory: "128Mi" }
+    limits:   { cpu: "500m", memory: "512Mi" }
+  serviceAccount:
+    create: true
+
+# ----------------------------------------------------------------------------
+#  Istio
+# ----------------------------------------------------------------------------
+istio:
+  enabled: true
+  gateway:
+    name: mimir-gateway
+    selector: istio-ingressgateway
+    writeHost: "mimir-write.REPLACE_ME"
+    readHost:  "mimir-read.REPLACE_ME"
+    alertmanagerHost: "alertmanager.REPLACE_ME"
+    tls:
+      credentialName: mimir-gateway-tls
+  peerAuthentication:
+    mode: STRICT
+  authorizationPolicy:
+    writeAllowedSAs:
+      - "cluster.local/ns/mimir/sa/alloy"
+      - "cluster.local/ns/mimir-agents/sa/alloy-vm"
+    readAllowedSAs:
+      - "cluster.local/ns/mimir/sa/grafana"
+
+# ----------------------------------------------------------------------------
+#  External Secrets / Cert Manager (references only — installed by bootstrap)
+# ----------------------------------------------------------------------------
+externalSecrets:
+  enabled: true
+  secretStore:
+    name: mimir-keyvault
+    kind: ClusterSecretStore
+
+certManager:
+  issuer:
+    kind: ClusterIssuer
+    name: letsencrypt-prod
+
+# ----------------------------------------------------------------------------
+#  Dashboards & Alerts — rendered as ConfigMaps by templates/.
+# ----------------------------------------------------------------------------
+observability:
+  dashboards:
+    enabled: true
+    files:
+      - mimir-operational.json
+      - mimir-tenant-usage.json
+      - mimir-high-cardinality.json
+      - mimir-forecasting-7d.json
+      - mimir-slo.json
+  rules:
+    enabled: true
+    prometheusRules:
+      - recording-rules.yaml
+      - operational-alerts.yaml
+      - high-cardinality-alerts.yaml
+      - forecast-alerts.yaml
