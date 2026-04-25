@@ -1,0 +1,102 @@
+# Rendered from charts/mimir-platform/alerts/high-cardinality-alerts.yaml
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mimir-high-cardinality-alerts
+  namespace: mimir
+  labels:
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+    - name: mimir-cardinality-guards
+      rules:
+        # Per-tenant active series breach. Driven off the per-user aggregate
+        # of ingester series; threshold is global (8M) — tune per-tenant in
+        # runtime overrides + use `MimirHighActiveSeriesThresholdOverride` as
+        # a documented runbook exit path.
+        - alert: MimirHighActiveSeriesPerTenant
+          expr: |
+            sum by (user) (cortex_ingester_memory_series) > 8000000
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Tenant {{ $labels.user }} exceeds 8M active series"
+            description: "Active series count is {{ $value }}. Likely a label explosion — use the /api/v1/cardinality/active_series endpoint to find the offending metric, or see the mimir-high-cardinality dashboard."
+            runbook_url: "https://docs.internal/mimir/runbook#D1-cardinality-incident"
+
+        # Samples rejected because of per-series label-count cap.
+        - alert: MimirLabelCountExplosion
+          expr: |
+            sum by (user) (rate(cortex_discarded_samples_total{reason="max_label_names_per_series"}[10m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ $labels.user }} rejected samples for too many labels per series"
+            description: "Label cardinality is spilling past max_label_names_per_series — review the sender's label strategy."
+            runbook_url: "https://docs.internal/mimir/runbook#D1-cardinality-incident"
+
+        # Out-of-order samples being *dropped* (can't be appended).
+        - alert: MimirIngesterOOOSamples
+          expr: |
+            sum by (pod) (rate(cortex_ingester_tsdb_sample_out_of_order_total[5m])) > 100
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Out-of-order samples on {{ $labels.pod }} — check clock skew on scrapers"
+
+        # General discard rate (any reason) — catches bursts even when the
+        # per-reason alerts above are silent.
+        - alert: MimirSampleRejections
+          expr: |
+            sum by (user, reason) (rate(cortex_discarded_samples_total[5m])) > 1000
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ $labels.user }} — {{ $labels.reason }} rejections > 1k/s"
+
+        # Near-limit warnings use static defaults. Per-tenant overrides raise
+        # the threshold by changing the static number in runtime-overrides.
+        # RATIONALE: Mimir doesn't emit current-limit as a metric, so hardcoding
+        # here is the only reliable approach.
+        - alert: MimirGlobalSeriesNear85Pct
+          expr: |
+            sum by (user) (cortex_ingester_memory_series) > (0.85 * 2000000)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ $labels.user }} at >85% of default series cap (2M)"
+            runbook_url: "https://docs.internal/mimir/runbook#D1-cardinality-incident"
+
+        - alert: MimirIngestionRateNear90Pct
+          expr: |
+            tenant:mimir_samples_received:rate5m > (0.90 * 100000)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ $labels.user }} at >90% of default ingestion-rate cap (100k/s)"
+
+        # Label-length violations — either label name or value too long.
+        - alert: MimirLabelLengthViolation
+          expr: |
+            sum by (user, reason) (
+              rate(cortex_discarded_samples_total{reason=~"label_name_too_long|label_value_too_long"}[5m])
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tenant {{ $labels.user }} sending oversized {{ $labels.reason }}"

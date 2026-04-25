@@ -1,0 +1,42 @@
+# Rendered from charts/mimir-platform/templates/runtime-overrides.yaml
+# Mimir hot-reloads this every `runtime_config.period` (10s).
+# Edit overrides below; no pod restart required.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mimir-runtime-overrides
+  namespace: mimir
+  labels:
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+data:
+  runtime-config.yaml: |
+    overrides:
+      tenant-a:
+        ingestion_rate: 200000
+        ingestion_burst_size: 400000
+        max_global_series_per_user: 5000000
+        max_global_series_per_metric: 500000
+        max_label_names_per_series: 40
+        max_query_parallelism: 1024
+        max_fetched_series_per_query: 2000000
+        max_fetched_chunk_bytes_per_query: 2147483648
+        compactor_blocks_retention_period: 9408h
+        ruler_max_rules_per_rule_group: 50
+      tenant-b:
+        ingestion_rate: 50000
+        ingestion_burst_size: 100000
+        max_global_series_per_user: 1000000
+        max_global_series_per_metric: 100000
+        compactor_blocks_retention_period: 4380h
+      tenant-demo:
+        ingestion_rate: 2000
+        ingestion_burst_size: 4000
+        max_global_series_per_user: 50000
+        max_global_series_per_metric: 10000
+        compactor_blocks_retention_period: 168h

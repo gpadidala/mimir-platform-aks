@@ -1,0 +1,107 @@
+# Rendered from charts/mimir-platform/templates/keda-store-gateway.yaml
+# Scale-up only — same hard scale-down lockout as ingester.
+#
+# CPU threshold = 4000m * 70% = 2800m
+# Mem threshold = 16 GiB * 70% = 12,025,908,428 bytes
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: mimir-store-gateway
+  namespace: mimir
+  labels:
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: mimir-store-gateway
+  minReplicaCount: 9
+  maxReplicaCount: 30
+  pollingInterval: 60
+  cooldownPeriod: 900
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 86400
+          policies:
+            - type: Pods
+              value: 0
+              periodSeconds: 60
+        scaleUp:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 600
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
+        customHeaders: ""
+        ignoreNullValues: "true"
+        unsafeSsl: "false"
+        query: |
+          max_over_time(
+            sum(
+              sum by (pod) (
+                rate(container_cpu_usage_seconds_total{
+                  container="store-gateway", namespace="mimir"
+                }[5m])
+              )
+              and
+              max by (pod) (up{container="store-gateway", namespace="mimir"}) > 0
+            )[15m:]
+          ) * 1000
+        threshold: "2800"
+    - type: prometheus
+      metadata:
+        serverAddress: "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
+        customHeaders: ""
+        ignoreNullValues: "true"
+        unsafeSsl: "false"
+        query: |
+          max_over_time(
+            sum(
+              (
+                sum by (pod) (
+                  container_memory_working_set_bytes{
+                    container="store-gateway", namespace="mimir"
+                  }
+                )
+                and
+                max by (pod) (up{container="store-gateway", namespace="mimir"}) > 0
+              )
+              or vector(0)
+            )[15m:]
+          )
+          +
+          sum(
+            sum by (pod) (
+              max_over_time(kube_pod_container_resource_requests{
+                container="store-gateway", namespace="mimir",
+                resource="memory"
+              }[15m])
+            )
+            and
+            max by (pod) (
+              changes(kube_pod_container_status_restarts_total{
+                container="store-gateway", namespace="mimir"
+              }[15m]) > 0
+            )
+            and
+            max by (pod) (
+              kube_pod_container_status_last_terminated_reason{
+                container="store-gateway", namespace="mimir",
+                reason="OOMKilled"
+              }
+            )
+            or vector(0)
+          )
+        threshold: "12025908428"

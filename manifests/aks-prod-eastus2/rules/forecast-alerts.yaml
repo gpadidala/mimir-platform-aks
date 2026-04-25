@@ -1,0 +1,82 @@
+# Rendered from charts/mimir-platform/alerts/forecast-alerts.yaml
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mimir-forecast-alerts
+  namespace: mimir
+  labels:
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+    - name: mimir-forecast
+      interval: 5m
+      rules:
+        # Predicted 30d samples-received volume exceeds 90% of blob container
+        # storage budget (~900 TiB). Tune the threshold per cluster.
+        - alert: MimirForecastStorageExhaustion7d
+          expr: |
+            predict_linear(tenant:mimir_samples_received:rate5m[7d], 7 * 86400)
+              * 86400 * 30 * 1.4
+              > 9e14
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "7d forecast: tenant {{ $labels.user }} will exceed 90% of storage quota"
+            description: "Predicted 30d footprint is {{ humanize1024 $value }}B."
+            runbook_url: "https://docs.internal/mimir/runbook#F1-storage-quota"
+
+        # Predicted active-series count exceeds default cardinality cap in 7d.
+        - alert: MimirForecastSeriesCapBreach7d
+          expr: |
+            predict_linear(tenant:mimir_active_series[7d], 7 * 86400) > 2e6
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "7d forecast: tenant {{ $labels.user }} will breach the 2M default series cap"
+            description: "Predicted active series is {{ $value }}. Either add a runtime override to raise the cap, or investigate the label strategy."
+            runbook_url: "https://docs.internal/mimir/runbook#D1-cardinality-incident"
+
+        # Anomaly: live rate outside ±2σ of last 7d baseline.
+        - alert: MimirIngestionAnomaly
+          expr: |
+            abs(
+              tenant:mimir_samples_received:rate5m
+                -
+              avg_over_time(tenant:mimir_samples_received:rate5m[7d])
+            )
+            > 2 * stddev_over_time(tenant:mimir_samples_received:rate5m[7d])
+          for: 20m
+          labels:
+            severity: info
+          annotations:
+            summary: "Tenant {{ $labels.user }} ingestion anomalous (>2σ from 7d baseline)"
+
+        # Error-budget burn rate projection — fast burn.
+        - alert: MimirErrorBudgetBurnFast
+          expr: |
+            slo:mimir_write_error_budget_burn:rate1h > 14.4       # 2% budget in 1h
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Write SLO burning 2% of 30d budget per hour"
+            runbook_url: "https://docs.internal/mimir/runbook#E1-slo-burn"
+
+        - alert: MimirErrorBudgetBurnSlow
+          expr: |
+            slo:mimir_write_error_budget_burn:rate1h > 1          # 10% budget in 10h
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Write SLO slow burn — budget exhausted in ~10h at current rate"

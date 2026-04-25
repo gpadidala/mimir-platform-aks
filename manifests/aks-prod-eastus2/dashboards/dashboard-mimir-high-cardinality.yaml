@@ -1,0 +1,63 @@
+# Rendered from charts/mimir-platform/dashboards/mimir-high-cardinality.json
+# Picked up by the Grafana sidecar (label grafana_dashboard=1).
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-mimir-high-cardinality
+  namespace: mimir
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+data:
+  mimir-high-cardinality.json: |-
+    {
+      "__inputs": [
+        {"name": "DS_MIMIR", "label": "Mimir", "type": "datasource", "pluginId": "prometheus", "pluginName": "Prometheus"}
+      ],
+      "__elements": {},
+      "__requires": [
+        {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.6.0"},
+        {"type": "datasource", "id": "prometheus", "name": "Prometheus", "version": "1.0.0"}
+      ],
+      "annotations": {"list": []},
+      "editable": true,
+      "schemaVersion": 41,
+      "tags": ["mimir", "cardinality"],
+      "templating": {
+        "list": [
+          {"name": "cluster", "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_build_info, cluster)", "refresh": 2},
+          {"name": "user",    "type": "query", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_ingester_memory_series{cluster=\"$cluster\"}, user)", "refresh": 2}
+        ]
+      },
+      "time": {"from": "now-6h", "to": "now"},
+      "title": "Mimir — High Cardinality",
+      "uid": "mimir-high-cardinality",
+      "version": 1,
+      "panels": [
+        {"id": 1, "type": "timeseries", "title": "Active series per tenant",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+          "targets": [{"refId": "A", "expr": "topk(10, sum by (user) (cortex_ingester_memory_series{cluster=\"$cluster\"}))"}]},
+        {"id": 2, "type": "timeseries", "title": "Series created / s per tenant",
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 10},
+          "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+          "targets": [{"refId": "A", "expr": "topk(10, sum by (user) (rate(cortex_ingester_memory_series_created_total{cluster=\"$cluster\"}[5m])))"}]},
+        {"id": 3, "type": "timeseries", "title": "Discards: label_name_too_long + label_value_too_long",
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 20},
+          "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+          "targets": [{"refId": "A", "expr": "sum by (user, reason) (rate(cortex_discarded_samples_total{cluster=\"$cluster\",reason=~\".*label.*\"}[5m]))"}]},
+        {"id": 4, "type": "timeseries", "title": "Discards: per_user_series_limit + per_metric_series_limit",
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 20},
+          "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+          "targets": [{"refId": "A", "expr": "sum by (user, reason) (rate(cortex_discarded_samples_total{cluster=\"$cluster\",reason=~\".*series_limit\"}[5m]))"}]},
+        {"id": 5, "type": "text", "title": "How to drill into a cardinality incident",
+          "gridPos": {"h": 6, "w": 24, "x": 0, "y": 30},
+          "options": {"mode": "markdown", "content": "**Per-metric series** is NOT a metric in Mimir — hit the API:\n\n```bash\nkubectl -n mimir port-forward svc/mimir-query-frontend 8080 &\ncurl -H 'X-Scope-OrgID: $user' 'http://localhost:8080/api/v1/cardinality/active_series'\ncurl -H 'X-Scope-OrgID: $user' 'http://localhost:8080/api/v1/cardinality/label_names'\n```\n\nMimirtool works too: `mimirtool analyze prometheus`."}}
+      ]
+    }

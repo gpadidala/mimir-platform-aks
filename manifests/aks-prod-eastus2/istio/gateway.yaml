@@ -1,0 +1,154 @@
+# Rendered from charts/mimir-platform/templates/istio-gateway.yaml
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: mimir-gateway
+  namespace: mimir
+  labels:
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+spec:
+  selector:
+    istio: istio-ingressgateway
+  servers:
+    - port:
+        number: 443
+        name: https-write
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: mimir-gateway-tls-eastus2
+      hosts:
+        - "mimir-write.eastus2.mimir.internal"
+    - port:
+        number: 443
+        name: https-read
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: mimir-gateway-tls-eastus2
+      hosts:
+        - "mimir-read.eastus2.mimir.internal"
+    - port:
+        number: 443
+        name: https-alertmanager
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: mimir-gateway-tls-eastus2
+      hosts:
+        - "alertmanager.eastus2.mimir.internal"
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mimir-write
+  namespace: mimir
+spec:
+  hosts:
+    - "mimir-write.eastus2.mimir.internal"
+  gateways:
+    - mimir-gateway
+  http:
+    - match:
+        - uri: { prefix: /api/v1/push }
+        - uri: { prefix: /otlp }
+      route:
+        - destination:
+            host: mimir-distributor.mimir.svc.cluster.local
+            port:
+              number: 8080
+      retries:
+        attempts: 3
+        perTryTimeout: 10s
+        retryOn: connect-failure,refused-stream,5xx
+      timeout: 60s
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mimir-read
+  namespace: mimir
+spec:
+  hosts:
+    - "mimir-read.eastus2.mimir.internal"
+  gateways:
+    - mimir-gateway
+  http:
+    - route:
+        - destination:
+            host: mimir-query-frontend.mimir.svc.cluster.local
+            port:
+              number: 8080
+      retries:
+        attempts: 2
+        perTryTimeout: 30s
+        retryOn: connect-failure,refused-stream,5xx
+      timeout: 300s
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: mimir-alertmanager
+  namespace: mimir
+spec:
+  hosts:
+    - "alertmanager.eastus2.mimir.internal"
+  gateways:
+    - mimir-gateway
+  http:
+    - route:
+        - destination:
+            host: mimir-alertmanager.mimir.svc.cluster.local
+            port:
+              number: 8080
+      timeout: 60s
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: mimir-distributor
+  namespace: mimir
+spec:
+  host: mimir-distributor.mimir.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      tcp:
+        maxConnections: 4096
+      http:
+        http2MaxRequests: 10000
+        maxRequestsPerConnection: 1000
+        maxRetries: 3
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 60s
+      maxEjectionPercent: 25
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: mimir-query-frontend
+  namespace: mimir
+spec:
+  host: mimir-query-frontend.mimir.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    connectionPool:
+      tcp:
+        maxConnections: 1024
+      http:
+        http2MaxRequests: 2000
+        maxRequestsPerConnection: 100
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 60s

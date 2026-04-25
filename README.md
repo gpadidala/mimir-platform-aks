@@ -66,6 +66,9 @@ KEDA, External Secrets, rollout-operator, Istio.
 
 ### 2 · Install
 
+Two paths — pick the one that fits your existing setup:
+
+**A · Helm umbrella chart** (greenfield):
 ```bash
 helm dependency update charts/mimir-platform
 
@@ -77,6 +80,19 @@ helm template mimir charts/mimir-platform \
 
 kubectl apply -f /tmp/mimir.yaml
 ```
+
+**B · Pre-rendered manifests** (already running mimir-distributed, want to drop in KEDA + Istio + rules):
+```bash
+# add chart-native KEDA on top of your existing values
+helm upgrade mimir grafana/mimir-distributed \
+  -f your-values.yaml \
+  -f manifests/aks-prod-eastus2/keda/chart-native-autoscaling-values.yaml
+
+# apply the standalone ScaledObjects + supporting manifests
+kubectl apply -f manifests/aks-prod-eastus2/
+```
+
+See [manifests/README.md](manifests/README.md) for cherry-picking individual concerns.
 
 ### 3 · Verify
 
@@ -263,10 +279,14 @@ burn. Each alert carries a `runbook_url` anchored to [RUNBOOK.md](RUNBOOK.md).
 │   ├── k8s/config.alloy              # mirror of canonical
 │   └── vm/README.md                  # non-K8s host guidance
 ├── dashboards/ · alerts/             # top-level artifacts (mirror of chart-embedded)
+├── manifests/                        # pre-rendered kubectl-apply tree per cluster
+│   ├── README.md
+│   └── aks-prod-eastus2/             # KEDA, Istio, NetPol, ESO, rules, dashboards, alloy
 ├── scripts/
 │   ├── bootstrap-aks.sh              # idempotent bootstrap
 │   ├── smoke-test.sh                 # remote_write + query round-trip
-│   └── capacity-calc.py              # sizing calculator
+│   ├── capacity-calc.py              # sizing calculator
+│   └── render-manifests.sh           # re-render manifests/ for any overlay
 └── docs/
     ├── on-call.md
     ├── tenant-onboarding.md

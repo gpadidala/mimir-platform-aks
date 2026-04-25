@@ -1,0 +1,74 @@
+# Rendered from charts/mimir-platform/alerts/recording-rules.yaml
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mimir-recording-rules
+  namespace: mimir
+  labels:
+    app.kubernetes.io/name: mimir-platform
+    app.kubernetes.io/instance: mimir
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: mimir-platform
+    helm.sh/chart: mimir-platform-1.0.0
+    mimir-platform/cluster: "aks-prod-eastus2"
+    prometheus: kube-prometheus
+    role: alert-rules
+spec:
+  groups:
+    - name: mimir-error-rates
+      interval: 30s
+      rules:
+        - record: tenant:mimir_samples_received:rate5m
+          expr: |
+            sum by (user) (rate(cortex_distributor_received_samples_total[5m]))
+        - record: tenant:mimir_samples_rejected:rate5m
+          expr: |
+            sum by (user, reason) (rate(cortex_discarded_samples_total[5m]))
+        - record: tenant:mimir_exemplars_received:rate5m
+          expr: |
+            sum by (user) (rate(cortex_distributor_received_exemplars_total[5m]))
+        - record: tenant:mimir_active_series
+          expr: |
+            sum by (user) (cortex_ingester_memory_series)
+        # NOTE: Mimir does not emit per-metric series counts as a Prometheus
+        # metric. Use the `/api/v1/cardinality/active_series` endpoint or the
+        # ingester's `/cardinality/label_names` endpoint for per-metric breakdowns.
+        # The recording rule below records only total series created/s — a
+        # useful cardinality *growth* signal.
+        - record: tenant:mimir_series_created:rate5m
+          expr: |
+            sum by (user) (rate(cortex_ingester_memory_series_created_total[5m]))
+    - name: mimir-query-latency
+      interval: 30s
+      rules:
+        - record: cluster:mimir_query_duration_seconds:p50_5m
+          expr: |
+            histogram_quantile(0.50, sum(rate(cortex_request_duration_seconds_bucket{route=~".*query.*"}[5m])) by (le))
+        - record: cluster:mimir_query_duration_seconds:p95_5m
+          expr: |
+            histogram_quantile(0.95, sum(rate(cortex_request_duration_seconds_bucket{route=~".*query.*"}[5m])) by (le))
+        - record: cluster:mimir_query_duration_seconds:p99_5m
+          expr: |
+            histogram_quantile(0.99, sum(rate(cortex_request_duration_seconds_bucket{route=~".*query.*"}[5m])) by (le))
+    - name: mimir-slo
+      interval: 30s
+      rules:
+        # Availability SLO: 99.9% of write requests succeed.
+        - record: slo:mimir_write_availability:ratio_rate5m
+          expr: |
+            1 - (
+              sum(rate(cortex_request_duration_seconds_count{route=~".*push.*",status_code=~"5.."}[5m]))
+                /
+              sum(rate(cortex_request_duration_seconds_count{route=~".*push.*"}[5m]))
+            )
+        # Latency SLO: 95% of instant queries <2s.
+        - record: slo:mimir_query_latency:ratio_rate5m
+          expr: |
+            sum(rate(cortex_request_duration_seconds_bucket{route=~".*query.*",le="2"}[5m]))
+              /
+            sum(rate(cortex_request_duration_seconds_count{route=~".*query.*"}[5m]))
+        # 30d error-budget burn.
+        - record: slo:mimir_write_error_budget_burn:rate1h
+          expr: |
+            (1 - slo:mimir_write_availability:ratio_rate5m) / (1 - 0.999)
