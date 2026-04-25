@@ -54,21 +54,29 @@ cleans up orphans if the compactor is down.
 
 ## 4. Autoscaling (KEDA)
 
-| Component        | Kind        | Min | Max | Trigger                                      |
-|------------------|-------------|-----|-----|----------------------------------------------|
-| distributor      | Deployment  | 12  | 60  | samples/s rate, CPU 65%                       |
-| ingester         | StatefulSet | 30  | 72  | **scale-up only** — memory series, chunks/s   |
-| querier          | Deployment  | 12  | 80  | `cortex_query_scheduler_queue_length`, CPU    |
-| query-frontend   | Deployment  | 4   | 16  | queries in progress                           |
-| store-gateway    | StatefulSet | 9   | 30  | **scale-up only** — queries/s, block count    |
-| ruler            | Deployment  | 3   | 12  | rule evaluations/s, CPU                       |
+Two autoscaler sources in one repo, mirroring upstream's split:
+
+| Component        | Kind        | Source                            | Min | Max | Triggers                              |
+|------------------|-------------|-----------------------------------|-----|-----|---------------------------------------|
+| distributor      | Deployment  | chart `kedaAutoscaling`           | 12  | 60  | container CPU + working_set_bytes     |
+| querier          | Deployment  | chart `kedaAutoscaling`           | 12  | 80  | container CPU + working_set_bytes     |
+| query-frontend   | Deployment  | chart `kedaAutoscaling`           | 4   | 16  | container CPU + working_set_bytes     |
+| ruler            | Deployment  | chart `kedaAutoscaling`           | 3   | 12  | container CPU + working_set_bytes     |
+| ingester         | StatefulSet | custom `ScaledObject` (this repo) | 30  | 72  | container CPU + working_set_bytes — **scale-up only** |
+| store-gateway    | StatefulSet | custom `ScaledObject` (this repo) | 9   | 30  | container CPU + working_set_bytes — **scale-up only** |
+
+All triggers query an **external** kube-prometheus-stack instance — never
+Mimir itself — to avoid the feedback loop documented at
+[grafana.com/docs/helm-charts/mimir-distributed/.../configure-autoscaling](https://grafana.com/docs/helm-charts/mimir-distributed/latest/configure/configure-autoscaling/).
 
 **Ingester downscale discipline** — KEDA `scaleDown` policy refuses any
 decrement (`stabilizationWindowSeconds: 86400`, `Pods value: 0`).
-Downscales are a manual, rollout-operator coordinated drain (see RUNBOOK §C).
+Downscales are a manual, rollout-operator coordinated drain (see RUNBOOK §B2).
 
 **Store-gateway downscale discipline** — same as ingester: decreases cause
-block re-download storms on surviving pods. Manual drain only.
+block re-download storms on surviving pods. Manual drain only (RUNBOOK §B3).
+
+Full design + threshold maths: [ARCHITECTURE-AUTOSCALING.md](ARCHITECTURE-AUTOSCALING.md).
 
 ## 5. Identity
 

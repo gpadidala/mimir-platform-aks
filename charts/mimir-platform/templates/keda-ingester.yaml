@@ -1,12 +1,40 @@
 {{- if .Values.keda.enabled }}
+{{- /*
+  Custom ScaledObject for the ingester StatefulSet.
+
+  WHY this is hand-rolled (not chart-native):
+    The mimir-distributed Helm chart's `kedaAutoscaling` block is only wired
+    up for distributor / querier / query-frontend / ruler. Ingesters are NOT
+    a chart-supported autoscale target (see Grafana docs:
+    https://grafana.com/docs/helm-charts/mimir-distributed/latest/configure/configure-autoscaling/
+    and https://grafana.com/docs/mimir/latest/set-up/jsonnet/configure-autoscaling/).
+
+  WHY scale-up only:
+    Ingester downscales risk losing un-shipped TSDB head samples. KEDA has no
+    safe drain primitive; we drive ingester downscales manually via
+    rollout-operator + /ingester/shutdown (see RUNBOOK §B2). The HPA's
+    scaleDown.policies refuse every decrement.
+
+  WHY container metrics instead of Mimir app metrics:
+    Upstream's autoscaling docs explicitly warn against querying the same
+    Mimir cluster you are scaling — feedback loop. We mirror their pattern:
+    container_cpu_usage_seconds_total and container_memory_working_set_bytes
+    from cAdvisor (scraped by an external Prometheus), with the same
+    OOMKill-correction the chart applies to its own components.
+*/ -}}
+{{- $ns        := include "mimir-platform.namespace" . -}}
+{{- $promAddr  := default "http://prometheus-operated.monitoring.svc:9090" .Values.kedaQuerySource.prometheusAddress -}}
+{{- $headers   := default "" .Values.kedaQuerySource.customHeaders -}}
+{{- $ignNull   := default "true"  .Values.kedaQuerySource.ignoreNullValues -}}
+{{- $unsafe    := default "false" .Values.kedaQuerySource.unsafeSsl -}}
+{{- $cpuMilli  := 4000 -}}
+{{- $memBytes  := 30064771072 -}}{{/* 28 GiB request, integer bytes */}}
 ---
-# Ingester is stateful. KEDA scales UP only; manual + rollout-operator
-# coordinated downscale (see RUNBOOK §B2). scaleDown policy refuses any decrement.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
   name: mimir-ingester
-  namespace: {{ include "mimir-platform.namespace" . }}
+  namespace: {{ $ns }}
   labels:
     {{- include "mimir-platform.labels" . | nindent 4 }}
 spec:
@@ -22,7 +50,7 @@ spec:
     horizontalPodAutoscalerConfig:
       behavior:
         scaleDown:
-          stabilizationWindowSeconds: 86400
+          stabilizationWindowSeconds: 86400        # 24h — KEDA refuses every drop
           policies:
             - type: Pods
               value: 0
@@ -34,20 +62,70 @@ spec:
               value: 2
               periodSeconds: 300
   triggers:
-    # Per-ingester active series — scale up before we hit the head-block limit.
+    # ── 1. CPU — average milli-CPU per ingester pod over 15m ──────────────
     - type: prometheus
       metadata:
-        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
-        customHeaders: "X-Scope-OrgID=__mimir__"
+        serverAddress: {{ $promAddr | quote }}
+        customHeaders: {{ $headers | quote }}
+        ignoreNullValues: {{ $ignNull | quote }}
+        unsafeSsl: {{ $unsafe | quote }}
         query: |
-          max(cortex_ingester_memory_series{cluster="{{ .Values.platform.clusterLabel }}"})
-        threshold: "1200000"   # scale up when any ingester tops 1.2M series (cap 1.5M)
-    # Samples appended /s — indicator of sustained write pressure.
+          max_over_time(
+            sum(
+              sum by (pod) (
+                rate(container_cpu_usage_seconds_total{
+                  container="ingester", namespace="{{ $ns }}"
+                }[5m])
+              )
+              and
+              max by (pod) (up{container="ingester", namespace="{{ $ns }}"}) > 0
+            )[15m:]
+          ) * 1000
+        threshold: "{{ mul $cpuMilli 70 | div1 100 | int64 }}"   # 70% of 4000m = 2800
+    # ── 2. Memory — working_set with OOMKill correction ───────────────────
     - type: prometheus
       metadata:
-        serverAddress: {{ include "mimir-platform.kedaPromAddress" . }}
-        customHeaders: "X-Scope-OrgID=__mimir__"
+        serverAddress: {{ $promAddr | quote }}
+        customHeaders: {{ $headers | quote }}
+        ignoreNullValues: {{ $ignNull | quote }}
+        unsafeSsl: {{ $unsafe | quote }}
         query: |
-          sum(rate(cortex_ingester_ingested_samples_total{cluster="{{ .Values.platform.clusterLabel }}"}[5m]))
-        threshold: "500000"
+          max_over_time(
+            sum(
+              (
+                sum by (pod) (
+                  container_memory_working_set_bytes{
+                    container="ingester", namespace="{{ $ns }}"
+                  }
+                )
+                and
+                max by (pod) (up{container="ingester", namespace="{{ $ns }}"}) > 0
+              )
+              or vector(0)
+            )[15m:]
+          )
+          +
+          sum(
+            sum by (pod) (
+              max_over_time(kube_pod_container_resource_requests{
+                container="ingester", namespace="{{ $ns }}",
+                resource="memory"
+              }[15m])
+            )
+            and
+            max by (pod) (
+              changes(kube_pod_container_status_restarts_total{
+                container="ingester", namespace="{{ $ns }}"
+              }[15m]) > 0
+            )
+            and
+            max by (pod) (
+              kube_pod_container_status_last_terminated_reason{
+                container="ingester", namespace="{{ $ns }}",
+                reason="OOMKilled"
+              }
+            )
+            or vector(0)
+          )
+        threshold: "{{ mul $memBytes 70 | div1 100 | int64 }}"  # 70% of 28 GiB
 {{- end }}

@@ -422,6 +422,32 @@ mimir:
       compactor_split_and_merge_shards: 0
       compactor_partial_block_deletion_delay: 6h
 
+  # ── Chart-native KEDA autoscaling — global defaults ──────────────────────
+  # The mimir-distributed chart's `kedaAutoscaling` field is the supported
+  # path for distributor / querier / query-frontend / ruler. Refs:
+  #   * https://grafana.com/docs/helm-charts/mimir-distributed/latest/configure/configure-autoscaling/
+  #   * grafana/mimir#11449 — explains how target%/CPU/mem are computed from
+  #     pod resource requests.
+  #   * grafana/mimir#10265 — `authModes` / `authenticationRef` /
+  #     `ignoreNullValues` / `unsafeSsl` were added so external (often-auth'd)
+  #     Prometheus sources work.
+  #
+  # The chart synthesises ScaledObjects with two triggers per component:
+  #   1. CPU      — average milli-CPU per pod over a 15m window
+  #                 threshold = cpu_request_milli * targetCPUUtilizationPercentage / 100
+  #   2. Memory   — working_set_bytes (with OOMKill correction term)
+  #                 threshold = memory_request_bytes * targetMemoryUtilizationPercentage / 100
+  # Both queries hit the EXTERNAL Prometheus configured at top-level
+  # `kedaQuerySource.prometheusAddress` — they intentionally do NOT touch
+  # Mimir to avoid the documented feedback loop.
+  kedaAutoscaling:
+    # Mirror of top-level kedaQuerySource.prometheusAddress — overridden in
+    # overlay or set globally so every component inherits it.
+    prometheusAddress: "http://prometheus-operated.monitoring.svc:9090"
+    pollingInterval: 10
+    customHeaders: ""
+    authenticationRef: ""
+
   # ── Chart-level toggles ──────────────────────────────────────────────────
   mimirContinuousTest:
     enabled: true
@@ -437,6 +463,27 @@ mimir:
       limits:   { cpu: "4", memory: "8Gi" }
     podAnnotations:
       sidecar.istio.io/inject: "true"
+    # Chart-native autoscaling — 2 triggers (CPU + memory) on container metrics.
+    kedaAutoscaling:
+      enabled: true
+      preserveReplicas: false
+      minReplicaCount: 12
+      maxReplicaCount: 60
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 70
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 60
+          policies:
+            - type: Percent
+              value: 50
+              periodSeconds: 60
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 10
+              periodSeconds: 60
     affinity: &spread-zone-host
       podAntiAffinity:
         preferredDuringSchedulingIgnoredDuringExecution:
@@ -524,6 +571,27 @@ mimir:
       limits:   { cpu: "8",  memory: "32Gi" }
     podAnnotations:
       sidecar.istio.io/inject: "true"
+    # Querier is bursty — fast scale-up, slow scale-down to keep cache warm.
+    kedaAutoscaling:
+      enabled: true
+      preserveReplicas: false
+      minReplicaCount: 12
+      maxReplicaCount: 80
+      targetCPUUtilizationPercentage: 75
+      targetMemoryUtilizationPercentage: 75
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 30
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 60
+        scaleDown:
+          stabilizationWindowSeconds: 600
+          policies:
+            - type: Percent
+              value: 10
+              periodSeconds: 120
     affinity: *spread-zone-host
     nodeSelector:
       workload: mimir-read
@@ -536,6 +604,26 @@ mimir:
       limits:   { cpu: "4", memory: "8Gi" }
     podAnnotations:
       sidecar.istio.io/inject: "true"
+    kedaAutoscaling:
+      enabled: true
+      preserveReplicas: false
+      minReplicaCount: 4
+      maxReplicaCount: 16
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 70
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 30
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 60
+        scaleDown:
+          stabilizationWindowSeconds: 600
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 120
     nodeSelector:
       workload: mimir-read
 
@@ -596,6 +684,26 @@ mimir:
       limits:   { cpu: "4", memory: "8Gi" }
     podAnnotations:
       sidecar.istio.io/inject: "true"
+    kedaAutoscaling:
+      enabled: true
+      preserveReplicas: false
+      minReplicaCount: 3
+      maxReplicaCount: 12
+      targetCPUUtilizationPercentage: 70
+      targetMemoryUtilizationPercentage: 70
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 120
+          policies:
+            - type: Percent
+              value: 50
+              periodSeconds: 120
+        scaleDown:
+          stabilizationWindowSeconds: 900
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 300
     nodeSelector:
       workload: mimir-read
 
@@ -830,11 +938,33 @@ keda:
   serviceAccount:
     create: true
 
-# KEDA scaler Prometheus source — scalers read Mimir's own query-frontend so
-# autoscaling is self-referential. Overridden in overlay if you want to point
-# at an external Prometheus for bootstrap.
+# ----------------------------------------------------------------------------
+#  KEDA Prometheus data source for autoscaling triggers
+#
+#  CRITICAL — DO NOT point this at Mimir itself.
+#
+#  Upstream Grafana documentation explicitly warns:
+#     "Don't use the same Mimir cluster for storing and querying autoscaling
+#      metrics. Using the same cluster can create a dangerous feedback loop."
+#  (https://grafana.com/docs/helm-charts/mimir-distributed/latest/configure/
+#   configure-autoscaling/)
+#
+#  The triggers query *container* metrics (cpu / working set bytes / restart
+#  counters), so the natural source is a kube-prometheus-stack instance that
+#  scrapes cAdvisor + kube-state-metrics. The default below points at a
+#  separate Prometheus in the `monitoring` namespace; per-cluster overlays
+#  override the host.
+# ----------------------------------------------------------------------------
 kedaQuerySource:
-  prometheusAddress: "http://mimir-query-frontend.mimir.svc:8080/prometheus"
+  prometheusAddress: "http://prometheus-operated.monitoring.svc:9090"
+  # Used only when the upstream Prometheus is multi-tenant (Mimir-fronted, etc).
+  customHeaders: ""           # e.g. "X-Scope-OrgID=infra"
+  # Set true to auth via an existing TriggerAuthentication object.
+  authMode: ""                # "" | "basic" | "bearer" | "tls"
+  authenticationRef: ""       # name of a TriggerAuthentication CR
+  # Misc trigger metadata defaults applied to every ScaledObject.
+  ignoreNullValues: "true"
+  unsafeSsl: "false"
 
 # ----------------------------------------------------------------------------
 #  rollout-operator

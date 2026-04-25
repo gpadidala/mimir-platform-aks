@@ -74,6 +74,22 @@ mimir:
     enabled: true
     flavor: calico
 
+  # KEDA reads container metrics from the in-cluster kube-prometheus-stack
+  # (kps) — separate from Mimir to avoid the upstream-documented feedback
+  # loop. If your cluster doesn't run kps, deploy it OR point this at a
+  # Mimir-compatible endpoint that is provably independent of THIS Mimir.
+  kedaAutoscaling:
+    prometheusAddress: "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
+    pollingInterval: 10
+
+# Top-level mirror — used by our hand-rolled ScaledObjects for ingester +
+# store-gateway (chart doesn't autoscale those).
+kedaQuerySource:
+  prometheusAddress: "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090"
+  customHeaders: ""
+  ignoreNullValues: "true"
+  unsafeSsl: "false"
+
 grafana:
   grafana.ini:
     database:

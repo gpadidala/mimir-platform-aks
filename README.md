@@ -175,22 +175,29 @@ scripts/capacity-calc.py --series 10_000_000 --samples-s 1_000_000
 
 ## Autoscaling (KEDA)
 
-Every scalable component has its own [`ScaledObject`](charts/mimir-platform/templates/)
-driven by Mimir's own metrics (query-frontend serves as the Prometheus source).
+Aligned with upstream Grafana guidance — chart-native autoscaling for the
+four supported components, hand-rolled `ScaledObject`s for ingester +
+store-gateway (which the chart deliberately doesn't autoscale). All
+triggers query an **external** kube-prometheus-stack — never Mimir itself —
+to avoid the [feedback loop Grafana documents](https://grafana.com/docs/helm-charts/mimir-distributed/latest/configure/configure-autoscaling/).
 
-| Target           | Min | Max | Primary trigger                                   | Scale-down discipline               |
-|------------------|-----|-----|---------------------------------------------------|--------------------------------------|
-| distributor      | 12  | 60  | `cortex_distributor_received_samples_total`       | 5m stabilization, −10%/min           |
-| ingester         | 30  | 72  | `cortex_ingester_memory_series` (scale-up only)   | **No auto-downscale** (24h window)   |
-| querier          | 12  | 80  | `cortex_query_scheduler_queue_length`             | 10m stabilization, −10%/2m           |
-| query-frontend   |  4  | 16  | `cortex_query_frontend_queries_in_progress`       | 10m stabilization, −25%/2m           |
-| store-gateway    |  9  | 30  | `cortex_bucket_store_blocks_loaded` (scale-up only) | **No auto-downscale** (24h window) |
-| ruler            |  3  | 12  | `cortex_prometheus_rule_evaluations_total`        | 15m stabilization, −25%/5m           |
+| Target           | Source                              | Min → Max | Triggers                          | Scale-down                     |
+|------------------|--------------------------------------|-----------|-----------------------------------|---------------------------------|
+| distributor      | chart `kedaAutoscaling`             | 12 → 60   | container CPU + working_set_bytes | 5m stab, −10%/min               |
+| querier          | chart `kedaAutoscaling`             | 12 → 80   | container CPU + working_set_bytes | 10m stab, −10%/2m               |
+| query-frontend   | chart `kedaAutoscaling`             | 4 → 16    | container CPU + working_set_bytes | 10m stab, −25%/2m               |
+| ruler            | chart `kedaAutoscaling`             | 3 → 12    | container CPU + working_set_bytes | 15m stab, −25%/5m               |
+| ingester         | custom `ScaledObject` (this repo)   | 30 → 72   | container CPU + working_set_bytes | **REFUSED** (24h, manual drain) |
+| store-gateway    | custom `ScaledObject` (this repo)   | 9 → 30    | container CPU + working_set_bytes | **REFUSED** (24h, manual drain) |
+| alertmanager     | none — fixed                        | 3         | n/a                               | n/a                             |
+| compactor        | none — singleton per tenant shard   | 1         | n/a                               | n/a                             |
 
 > **Why no auto-downscale on stateful?** Ingester downscales risk losing
 > un-shipped head-block samples; store-gateway downscales trigger block
 > re-download storms. Both are manual, rollout-operator coordinated drains.
 > See [RUNBOOK §B2 / §B3](RUNBOOK.md).
+
+Full design: [ARCHITECTURE-AUTOSCALING.md](ARCHITECTURE-AUTOSCALING.md).
 
 ---
 
@@ -295,6 +302,7 @@ burn. Each alert carries a `runbook_url` anchored to [RUNBOOK.md](RUNBOOK.md).
 ## Further reading
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — design rationale, trade-offs, failure domains
+- [ARCHITECTURE-AUTOSCALING.md](ARCHITECTURE-AUTOSCALING.md) — KEDA design aligned with upstream docs + issues
 - [RUNBOOK.md](RUNBOOK.md) — day-2, alert anchors, scale-down discipline
 - [VALIDATION.md](VALIDATION.md) — 12-step pre-prod checklist
 - [TESTING.md](TESTING.md) — 20-step end-to-end test matrix (static + live + soak)
