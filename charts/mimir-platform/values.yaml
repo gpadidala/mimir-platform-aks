@@ -1028,6 +1028,11 @@ observability:
       - mimir-high-cardinality.json
       - mimir-forecasting-7d.json
       - mimir-slo.json
+      - keda-overview.json
+      - keda-scaling-activity.json
+      - keda-scaler-triggers.json
+      - keda-events.json
+      - keda-operator-health.json
   rules:
     enabled: true
     prometheusRules:

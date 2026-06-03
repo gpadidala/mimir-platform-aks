@@ -1,0 +1,83 @@
+{
+  "__inputs": [
+    {"name": "DS_MIMIR", "label": "Mimir", "type": "datasource", "pluginId": "prometheus", "pluginName": "Prometheus"}
+  ],
+  "__elements": {},
+  "__requires": [
+    {"type": "grafana", "id": "grafana", "name": "Grafana", "version": "11.6.0"},
+    {"type": "datasource", "id": "prometheus", "name": "Prometheus", "version": "1.0.0"}
+  ],
+  "annotations": {"list": [
+    {"name": "activation", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "enable": true, "iconColor": "green", "titleFormat": "scaler activated: {{scaledObject}}/{{scaler}}", "expr": "(max by (scaledObject, scaler) (keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\"}) - max by (scaledObject, scaler) (keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\"} offset 2m)) > 0", "step": "60s"},
+    {"name": "deactivation", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "enable": true, "iconColor": "orange", "titleFormat": "scaler deactivated: {{scaledObject}}/{{scaler}}", "expr": "(max by (scaledObject, scaler) (keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\"} offset 2m) - max by (scaledObject, scaler) (keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\"})) > 0", "step": "60s"}
+  ]},
+  "editable": true,
+  "schemaVersion": 41,
+  "tags": ["mimir", "keda", "autoscaling", "events"],
+  "refresh": "30s",
+  "time": {"from": "now-24h", "to": "now"},
+  "templating": {
+    "list": [
+      {"name": "cluster", "type": "query", "label": "cluster", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(cortex_build_info, cluster)", "refresh": 2, "includeAll": false, "current": {}},
+      {"name": "namespace", "type": "query", "label": "namespace", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(keda_scaler_active{cluster=~\"$cluster\"}, namespace)", "refresh": 2, "includeAll": false, "current": {"text": "mimir", "value": "mimir"}},
+      {"name": "scaledObject", "type": "query", "label": "scaled object", "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"}, "query": "label_values(keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\"}, scaledObject)", "refresh": 2, "includeAll": true, "multi": true, "current": {"text": "All", "value": "$__all"}}
+    ]
+  },
+  "title": "KEDA — Scaling Events & Transitions",
+  "uid": "keda-events",
+  "version": 1,
+  "panels": [
+    {"id": 1, "type": "stat", "title": "Scaler activations ($__range)", "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "description": "KEDAScaleTargetActivated — a scaler crossed its threshold and woke the workload.",
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "none"},
+      "fieldConfig": {"defaults": {"unit": "short", "color": {"mode": "fixed", "fixedColor": "green"}}},
+      "targets": [{"refId": "A", "expr": "sum(changes(max by (scaledObject, scaler) (keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\", scaledObject=~\"$scaledObject\"})[$__range:1m])) or vector(0)"}]},
+    {"id": 2, "type": "stat", "title": "Scale-up events ($__range)", "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "none"},
+      "fieldConfig": {"defaults": {"unit": "short", "color": {"mode": "fixed", "fixedColor": "green"}}},
+      "targets": [{"refId": "A", "expr": "sum((idelta(kube_horizontalpodautoscaler_status_desired_replicas{cluster=~\"$cluster\", namespace=~\"$namespace\", horizontalpodautoscaler=~\"keda-hpa-.*\"}[5m]) > bool 0)) or vector(0)"}]},
+    {"id": 3, "type": "stat", "title": "Scale-down events ($__range)", "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value", "graphMode": "none"},
+      "fieldConfig": {"defaults": {"unit": "short", "color": {"mode": "fixed", "fixedColor": "orange"}}},
+      "targets": [{"refId": "A", "expr": "sum((idelta(kube_horizontalpodautoscaler_status_desired_replicas{cluster=~\"$cluster\", namespace=~\"$namespace\", horizontalpodautoscaler=~\"keda-hpa-.*\"}[5m]) < bool 0)) or vector(0)"}]},
+    {"id": 4, "type": "stat", "title": "ScaledObject errors ($__range)", "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "background", "graphMode": "none"},
+      "fieldConfig": {"defaults": {"unit": "short", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}},
+      "targets": [{"refId": "A", "expr": "sum(increase(keda_scaled_object_errors_total{cluster=~\"$cluster\", namespace=~\"$namespace\"}[$__range])) or vector(0)"}]},
+
+    {"id": 10, "type": "state-timeline", "title": "Scaler active/inactive transitions (event timeline)", "gridPos": {"h": 9, "w": 24, "x": 0, "y": 4},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "description": "Every color change is a KEDA event: green→gray = deactivated, gray→green = activated.",
+      "options": {"mergeValues": true, "showValue": "never", "rowHeight": 0.9, "legend": {"displayMode": "list", "placement": "bottom"}},
+      "fieldConfig": {"defaults": {"unit": "short", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "gray", "value": null}, {"color": "green", "value": 1}]}, "custom": {"fillOpacity": 80}}},
+      "targets": [{"refId": "A", "legendFormat": "{{scaledObject}} / {{scaler}}", "expr": "max by (scaledObject, scaler) (keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\", scaledObject=~\"$scaledObject\"})"}]},
+
+    {"id": 11, "type": "timeseries", "title": "Replica change events (up = green, down = orange)", "gridPos": {"h": 9, "w": 16, "x": 0, "y": 13},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"drawStyle": "bars", "fillOpacity": 70, "barAlignment": 0}}},
+      "targets": [
+        {"refId": "A", "legendFormat": "up — {{horizontalpodautoscaler}}", "expr": "clamp_min(idelta(max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{cluster=~\"$cluster\", namespace=~\"$namespace\", horizontalpodautoscaler=~\"keda-hpa-.*\"})[5m:]), 0)"},
+        {"refId": "B", "legendFormat": "down — {{horizontalpodautoscaler}}", "expr": "clamp_max(idelta(max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{cluster=~\"$cluster\", namespace=~\"$namespace\", horizontalpodautoscaler=~\"keda-hpa-.*\"})[5m:]), 0)"}
+      ]},
+    {"id": 12, "type": "text", "title": "How KEDA events map", "gridPos": {"h": 9, "w": 8, "x": 16, "y": 13},
+      "options": {"mode": "markdown", "content": "### KEDA event reference\n\nKEDA emits Kubernetes events on the `ScaledObject`. This dashboard reconstructs them from metrics:\n\n| K8s event | Derived from |\n|---|---|\n| `KEDAScaleTargetActivated` | `keda_scaler_active` 0→1 |\n| `KEDAScaleTargetDeactivated` | `keda_scaler_active` 1→0 |\n| HPA `SuccessfulRescale` (up) | `desired_replicas` Δ > 0 |\n| HPA `SuccessfulRescale` (down) | `desired_replicas` Δ < 0 |\n| `ScaledObjectCheckFailed` | `keda_scaled_object_errors_total` |\n\n**Scale-down lock:** `mimir-ingester` and `mimir-store-gateway` are scale-up-only (24h stabilization, 0-pod policy). Any down-scale for them is a **manual drain** — see RUNBOOK §B2 / §B3. You should see ~zero automatic scale-down events for those two.\n\nFor the raw Kubernetes `Event` objects, run:\n`kubectl -n mimir get events --field-selector involvedObject.kind=ScaledObject`"}},
+
+    {"id": 13, "type": "table", "title": "Recent activation/deactivation events (last 6h)", "gridPos": {"h": 9, "w": 24, "x": 0, "y": 22},
+      "datasource": {"type": "prometheus", "uid": "${DS_MIMIR}"},
+      "description": "Count of state transitions per scaler over the dashboard range — highest churn at the top.",
+      "options": {"showHeader": true, "cellHeight": "sm", "sortBy": [{"displayName": "transitions", "desc": true}]},
+      "targets": [
+        {"refId": "A", "format": "table", "instant": true, "expr": "sum by (scaledObject, scaler, type) (changes(keda_scaler_active{cluster=~\"$cluster\", namespace=~\"$namespace\", scaledObject=~\"$scaledObject\"}[$__range:1m]))"}
+      ],
+      "transformations": [
+        {"id": "organize", "options": {"renameByName": {"scaledObject": "ScaledObject", "scaler": "scaler", "type": "trigger type", "Value": "transitions"}, "excludeByName": {"Time": true}}}
+      ],
+      "fieldConfig": {"defaults": {}, "overrides": [
+        {"matcher": {"id": "byName", "options": "transitions"}, "properties": [{"id": "custom.cellOptions", "value": {"type": "color-background", "mode": "gradient"}}, {"id": "thresholds", "value": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 4}, {"color": "red", "value": 10}]}}]}
+      ]}}
+  ]
+}
