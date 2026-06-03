@@ -251,6 +251,29 @@ the platform team's existing kube-prometheus-stack chart).
 
 ---
 
+## Dashboards
+
+Five KEDA dashboards ship with the chart (provisioned via
+`observability.dashboards.files`, sidecar-loaded into Grafana). They all read
+from the `${DS_MIMIR}` datasource and filter by `cluster` / `namespace`:
+
+| UID | Title | What it answers |
+|-----|-------|-----------------|
+| `keda-overview` | KEDA — Autoscaling Overview | Fleet snapshot: ScaledObjects, active scalers, current/desired replicas, headroom to max, error rate. |
+| `keda-scaling-activity` | KEDA — Scaling Activity (Up/Down) | The replica band (current vs desired vs min/max), scale-up/down rates, rollout health, scale-event annotations. |
+| `keda-scaler-triggers` | KEDA — Scaler Triggers & Metrics | Per-trigger `keda_scaler_metrics_value`, active state, metric-fetch latency, per-scaler errors, scaler inventory. |
+| `keda-events` | KEDA — Scaling Events & Transitions | Activation/deactivation timeline, scale-up/down event counts, transition table, KEDA-event reference. |
+| `keda-operator-health` | KEDA — Operator Health | Operator + metrics-apiserver up, scale-loop latency, error rate by source, HPA condition matrix. |
+
+KEDA-managed HPAs are matched by `horizontalpodautoscaler=~"keda-hpa-.*"`.
+The events dashboard reconstructs KEDA's Kubernetes events from metrics — for
+the raw `Event` objects use
+`kubectl -n mimir get events --field-selector involvedObject.kind=ScaledObject`.
+Because ingester and store-gateway are scale-up-only, expect ~zero automatic
+scale-down events for them (see [§ Scale-up vs scale-down behavior](#scale-up-vs-scale-down-behavior)).
+
+---
+
 ## Validation
 
 See [TESTING.md §7 / §8](TESTING.md) for how to verify chart-native KEDA
